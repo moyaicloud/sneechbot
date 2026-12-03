@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,6 +65,11 @@ func TestValidationErrors(t *testing.T) {
 		"bad duration":   "abuseipdb: {dry_run: true, settle_delay: soon}",
 		"bad ssh mode":   "abuseipdb: {dry_run: true}\nsources: {ssh: {mode: syslog}}",
 		"zero threshold": "abuseipdb: {dry_run: true}\nsources: {ssh: {threshold: 0}}",
+		"web port text":  "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:web'}",
+		"web port zero":  "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:0'}",
+		"web port high":  "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:70000'}",
+		"web no port":    "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1'}",
+		"web on decoy":   "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:2222'}",
 		"one connection": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_connections: 1}}",
 		"min ports one":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 1}}",
 		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 4}}",
@@ -127,5 +133,40 @@ func TestHoneypotDefaultsAndOldThreshold(t *testing.T) {
 	// With a single decoy port, the port rule can be turned off.
 	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 2323}]}}\n")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWebPortEnv(t *testing.T) {
+	t.Setenv("ABUSEIPDB_API_KEY", "")
+	t.Setenv("ABUSEBOT_WEB_PASSWORD", "")
+	for _, tc := range []struct{ file, listenEnv, portEnv, want string }{
+		{"", "", "9090", "127.0.0.1:9090"},
+		{"web: {listen: '[::1]:8080'}", "", "9443", "[::1]:9443"},
+		{"web: {listen: 'localhost:8080'}", "", "8181", "localhost:8181"},
+		{"", "127.0.0.2:7000", "", "127.0.0.2:7000"},
+		{"", "127.0.0.2:7000", "7001", "127.0.0.2:7001"}, // the port wins over the full address
+		{"web: {listen: '127.0.0.1:8088'}", "", "", "127.0.0.1:8088"},
+	} {
+		t.Setenv("ABUSEBOT_WEB_LISTEN", tc.listenEnv)
+		t.Setenv("ABUSEBOT_WEB_PORT", tc.portEnv)
+		c, err := Load(write(t, "abuseipdb: {dry_run: true}\n"+tc.file+"\n"))
+		if err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if c.Web.Listen != tc.want {
+			t.Errorf("%+v: listen = %q, want %q", tc, c.Web.Listen, tc.want)
+		}
+	}
+
+	t.Setenv("ABUSEBOT_WEB_LISTEN", "")
+	t.Setenv("ABUSEBOT_WEB_PORT", "dashboard")
+	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil || !strings.Contains(err.Error(), "ABUSEBOT_WEB_PORT") {
+		t.Fatalf("bad port from env: err = %v", err)
+	}
+	// Moving the dashboard to a public address still needs a password.
+	t.Setenv("ABUSEBOT_WEB_PORT", "")
+	t.Setenv("ABUSEBOT_WEB_LISTEN", "0.0.0.0:9090")
+	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil {
+		t.Fatal("public dashboard without a password was accepted")
 	}
 }

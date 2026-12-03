@@ -4,7 +4,8 @@
 #   cp .env.example .env               # add your AbuseIPDB key
 #   docker compose up -d --build
 #
-# The dashboard is then on http://127.0.0.1:8080 on the host.
+# The dashboard is then on http://127.0.0.1:8080 on the host. To use another
+# port, set ABUSEBOT_WEB_PORT in .env (or web.listen in config.yml).
 
 services:
   abusebot:

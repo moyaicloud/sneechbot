@@ -112,8 +112,12 @@ sources:
 
 web:
   enabled: true
+  # Address and port of the dashboard. Change 8080 to use another port, or
+  # set ABUSEBOT_WEB_PORT=9090 in the environment (.env), which keeps the
+  # address and replaces only the port; ABUSEBOT_WEB_LISTEN replaces both.
   # Keep it on localhost and put a reverse proxy (with TLS) in front, or set
-  # a password before listening on a public address.
+  # a password before listening on a public address. It must not be one of
+  # the honeypot ports.
   listen: 127.0.0.1:8080
   username: admin
   # password: ""           # prefer ABUSEBOT_WEB_PASSWORD

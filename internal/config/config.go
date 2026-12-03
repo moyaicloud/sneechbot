@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -272,6 +273,36 @@ func (c *Config) ApplyEnv() {
 	if v := os.Getenv("ABUSEBOT_DRY_RUN"); v == "1" || strings.EqualFold(v, "true") {
 		c.AbuseIPDB.DryRun = true
 	}
+	if v := strings.TrimSpace(os.Getenv("ABUSEBOT_WEB_LISTEN")); v != "" {
+		c.Web.Listen = v
+	}
+	if v := strings.TrimSpace(os.Getenv("ABUSEBOT_WEB_PORT")); v != "" {
+		c.Web.Listen = WithPort(c.Web.Listen, v)
+	}
+}
+
+// WithPort replaces the port of a listen address and keeps its host
+// ("127.0.0.1:8080" with "9090" gives "127.0.0.1:9090"). An address without
+// a usable host gets 127.0.0.1.
+func WithPort(listen, port string) string {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// ListenPort returns the port of a listen address, or 0 if it has none.
+func ListenPort(listen string) int {
+	_, p, err := net.SplitHostPort(listen)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
 }
 
 // Validate checks the configuration and fills derived fields.
@@ -411,8 +442,11 @@ func (c *Config) Validate() error {
 
 	w := &c.Web
 	if w.Enabled {
+		port := ListenPort(w.Listen)
 		if _, _, err := net.SplitHostPort(w.Listen); err != nil {
-			add("web.listen: %v", err)
+			add("web.listen %q: %v (expected host:port, e.g. 127.0.0.1:8080)", w.Listen, err)
+		} else if port == 0 {
+			add("web.listen %q: the port must be a number from 1 to 65535 (set web.listen or ABUSEBOT_WEB_PORT)", w.Listen)
 		} else if !IsLoopbackListen(w.Listen) && w.Password == "" {
 			add("web.listen %q is reachable from the network; set ABUSEBOT_WEB_PASSWORD (or web.password), or listen on 127.0.0.1", w.Listen)
 		}
@@ -421,6 +455,13 @@ func (c *Config) Validate() error {
 		}
 		if w.RefreshSeconds < 0 {
 			add("web.refresh_seconds must not be negative")
+		}
+		if h := c.Sources.Honeypot; port != 0 && h.Enabled {
+			for _, p := range h.Ports {
+				if p.Port == port {
+					add("web.listen port %d is also a honeypot port; pick a different port for the dashboard", port)
+				}
+			}
 		}
 	}
 

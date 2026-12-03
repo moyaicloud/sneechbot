@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -136,9 +137,15 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
+	// Listen first, so a taken or invalid port fails with a clear message
+	// before anything is served.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("dashboard cannot listen on %s: %w (choose another port with web.listen or ABUSEBOT_WEB_PORT)", addr, err)
+	}
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	s.d.Logger.Info("dashboard listening", "addr", "http://"+addr)
+	go func() { errc <- srv.Serve(ln) }()
+	s.d.Logger.Info("dashboard listening", "addr", "http://"+ln.Addr().String())
 	select {
 	case err := <-errc:
 		return err

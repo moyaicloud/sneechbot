@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -137,6 +138,19 @@ func TestUnreportedAddressExplainsThresholds(t *testing.T) {
 	// The overview counts it as seen but not reported.
 	if _, body := get(t, s, "/"); !strings.Contains(body, "1 not reported") {
 		t.Error("overview missing the not-reported count")
+	}
+}
+
+func TestListenPortInUse(t *testing.T) {
+	s, _ := newServer(t, "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	err = s.ListenAndServe(context.Background(), ln.Addr().String())
+	if err == nil || !strings.Contains(err.Error(), "ABUSEBOT_WEB_PORT") || !strings.Contains(err.Error(), ln.Addr().String()) {
+		t.Fatalf("err = %v", err)
 	}
 }
 

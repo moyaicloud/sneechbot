@@ -35,7 +35,7 @@ connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; login attempt 
 
 ## The dashboard
 
-Open `http://127.0.0.1:8080`. It listens on localhost by default; see [Reaching the dashboard](#reaching-the-dashboard).
+Open `http://127.0.0.1:8080`. It listens on localhost by default; see [Reaching the dashboard](#reaching-the-dashboard). To use another port, see [Changing the dashboard port](#changing-the-dashboard-port).
 
 - **Overview**
   - Reports today, this week and in total; the queue; events in the last 24 h, and how many of those addresses were not reported; average abuse score.
@@ -147,9 +147,20 @@ Everything is in [`config.example.yml`](config.example.yml), with every default 
 | `sources.ssh.threshold`, `window` | How many failures make an address worth reporting. |
 | `sources.honeypot.min_ports`, `min_connections`, `report_login_attempts`, `window` | When the honeypot reports an address; see [below](#when-the-honeypot-reports). |
 | `sources.honeypot.ports` | Decoy ports. Pick ports **no real service uses**; the bot logs an error and marks the port down on the dashboard if one is taken. Ports below 1024 (such as 23) work, because the unit and image grant `CAP_NET_BIND_SERVICE`. |
-| `web.listen`, `ABUSEBOT_WEB_PASSWORD` | Where the dashboard listens. The bot refuses to start on a non-local address without a password. |
+| `web.listen`, `ABUSEBOT_WEB_PORT` | Where the dashboard listens (default `127.0.0.1:8080`); see [Changing the dashboard port](#changing-the-dashboard-port). |
+| `ABUSEBOT_WEB_PASSWORD` | Dashboard login. The bot refuses to start on a non-local address without a password. |
 
-Secrets can stay out of the file: `ABUSEIPDB_API_KEY`, `ABUSEBOT_WEB_PASSWORD` and `ABUSEBOT_WEB_USERNAME` override the config.
+Secrets can stay out of the file: `ABUSEIPDB_API_KEY`, `ABUSEBOT_WEB_PASSWORD` and `ABUSEBOT_WEB_USERNAME` override the config. So do `ABUSEBOT_WEB_PORT` and `ABUSEBOT_WEB_LISTEN`.
+
+### Changing the dashboard port
+
+The dashboard listens on `127.0.0.1:8080` by default. If another app already uses 8080, either:
+- in `config.yml` (or `/etc/abusebot/config.yml`), change the port in `web.listen`, for example `listen: 127.0.0.1:9090`; or
+- add `ABUSEBOT_WEB_PORT=9090` to `.env` (Docker) or `/etc/abusebot/abusebot.env` (systemd). This replaces only the port and keeps the address. `ABUSEBOT_WEB_LISTEN=127.0.0.1:9090` replaces both.
+
+Then restart the bot (`docker compose up -d` or `sudo systemctl restart abusebot`). The Docker health check follows the new port automatically.
+
+The bot refuses a port that is not a number from 1 to 65535, or that is also a honeypot port. If the port is already taken, it stops with `dashboard cannot listen on 127.0.0.1:8080: … address already in use`.
 
 ### Honeypot and firewall
 
@@ -185,8 +196,8 @@ Internet-wide research scanners (Censys, Shodan and similar) that probe several 
 
 ### Reaching the dashboard
 
-Keep `web.listen: 127.0.0.1:8080` and either:
-- use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080; or
+Keep the dashboard on `127.0.0.1` and either:
+- use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080 (use your port in place of the second 8080 if you changed it); or
 - put it behind your existing reverse proxy (nginx, Caddy, Traefik) with TLS and set `ABUSEBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
 
 ## How it works
@@ -221,6 +232,7 @@ How each part works:
 |---|---|
 | Source shows **Down**: `permission denied` | The bot's user needs read access to the log. Check with `stat /var/log/auth.log`. Docker: set `group_add` to the file's group ID. systemd: `SupplementaryGroups=` in the unit. |
 | SSH shows **Down**: `no such file` | No `auth.log`, as on journald-only systems. Use `mode: journald` (systemd install) or install `rsyslog`. |
+| Bot exits with `dashboard cannot listen on …: address already in use` | Another app uses the dashboard port. Set `ABUSEBOT_WEB_PORT` or change `web.listen`. |
 | Honeypot port **Down**: `address already in use` | Something else uses that port. Pick another in `sources.honeypot.ports`. |
 | Banner: **Reporting paused** | The daily budget or AbuseIPDB quota is used up, or the key was rejected. Queued reports go out automatically afterwards. |
 | Nothing is reported | Check that the source is **Up** on the dashboard and counting events, then `ignore`, the thresholds and `dry_run`. Addresses below the threshold are stored but not reported: look them up on the IP page (`/ip/<address>`). |

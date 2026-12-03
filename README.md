@@ -106,7 +106,13 @@ Notes:
 
 ### Option B: systemd (no Docker)
 
-Build the binary, either with Go 1.26 or newer:
+You need `make` and `git`, which minimal server images often lack:
+
+```bash
+sudo apt install -y make git
+```
+
+In the project folder, build the binary, either with Go 1.26 or newer:
 
 ```bash
 make build

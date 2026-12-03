@@ -42,11 +42,14 @@ type PipelineStats struct {
 
 // Deps is everything the dashboard reads.
 type Deps struct {
-	Cfg       *config.Config
-	Store     *store.Store
-	Health    *event.Health
-	Reporter  func() reporter.Status
-	Pipeline  func() PipelineStats
+	Cfg      *config.Config
+	Store    *store.Store
+	Health   *event.Health
+	Reporter func() reporter.Status
+	Pipeline func() PipelineStats
+	// SendTime says when a pending report will be sent, given the time of
+	// the address's newest event. Optional.
+	SendTime  func(rep store.Report, lastEvent time.Time) time.Time
 	Version   string
 	StartedAt time.Time
 	Logger    *slog.Logger
@@ -259,20 +262,26 @@ type overviewPage struct {
 	Pending   []store.ReportView
 	Recent    []store.ReportView
 	NoAPIKey  bool
+	// QuietText and MaxWaitText describe when queued reports are sent.
+	QuietText, MaxWaitText string
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.d.Now()
 	p := overviewPage{layout: s.base("Overview", "overview"), Series: SeriesOrder,
-		NoAPIKey: s.d.Cfg.AbuseIPDB.APIKey == ""}
+		NoAPIKey:    s.d.Cfg.AbuseIPDB.APIKey == "",
+		QuietText:   windowText(s.d.Cfg.AbuseIPDB.QuietPeriod.D()),
+		MaxWaitText: windowText(s.d.Cfg.AbuseIPDB.MaxWait.D())}
 	since := now.Add(-30 * 24 * time.Hour)
 	var err error
 	if p.O, err = s.d.Store.Overview(ctx, now); err == nil {
 		if p.Daily, err = s.d.Store.DailyReports(ctx, now, 30); err == nil {
 			if p.Hourly, err = s.d.Store.HourlyEvents(ctx, now, 24); err == nil {
 				if p.Pending, err = s.d.Store.PendingReports(ctx, 10); err == nil {
-					p.Recent, err = s.d.Store.RecentReports(ctx, 25)
+					if err = s.fillPending(ctx, p.Pending); err == nil {
+						p.Recent, err = s.d.Store.RecentReports(ctx, 25)
+					}
 				}
 			}
 		}
@@ -432,12 +441,41 @@ func oneOf(v string, allowed []string) string {
 	return ""
 }
 
+// fillPending adds the newest event and the expected send time to pending
+// reports.
+func (s *Server) fillPending(ctx context.Context, views []store.ReportView) error {
+	for i := range views {
+		v := &views[i]
+		last, err := s.d.Store.LastEventTime(ctx, v.IP)
+		if err != nil {
+			return err
+		}
+		v.LastEvent, v.SendAt = last, s.sendTime(v.Report, last)
+		v.SendBy = v.FirstSeen.Add(s.d.Cfg.AbuseIPDB.MaxWait.D())
+	}
+	return nil
+}
+
+func (s *Server) sendTime(rep store.Report, last time.Time) time.Time {
+	if s.d.SendTime == nil {
+		return rep.DueAt
+	}
+	return s.d.SendTime(rep, last)
+}
+
+// waitInfo explains why a pending report has not been sent yet.
+type waitInfo struct {
+	LastEvent, SendAt, Deadline time.Time
+	Quiet, MaxWait              string
+}
+
 type ipPage struct {
 	layout
 	IP      string
 	Info    *store.IPInfo
 	Reports []store.Report
 	Events  []store.EventRow
+	Wait    *waitInfo // set while a report is pending
 	// Rules explains, for each source this address was seen on, what it
 	// takes to be reported. Shown when it has not been reported.
 	Rules []string
@@ -502,6 +540,19 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(p.Reports) == 0 {
 		p.Rules = reportRules(s.d.Cfg, p.Events)
+	}
+	for _, rep := range p.Reports {
+		if rep.Status != store.StatusPending {
+			continue
+		}
+		last, err := s.d.Store.LastEventTime(ctx, ip)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		a := s.d.Cfg.AbuseIPDB
+		p.Wait = &waitInfo{LastEvent: last, SendAt: s.sendTime(rep, last), Deadline: rep.FirstSeen.Add(a.MaxWait.D()),
+			Quiet: windowText(a.QuietPeriod.D()), MaxWait: windowText(a.MaxWait.D())}
 	}
 	s.render(w, r, "ip", p)
 }

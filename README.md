@@ -13,18 +13,35 @@ It is a single Go binary. It needs no runtime, makes no outbound calls except to
 | **SSH logs** (`auth.log` or journald) | Failed logins, non-existent users, abandoned authentication | 5 in 10 min | 18 Brute-Force, 22 SSH |
 | | Scanners: no SSH banner, bad protocol, no matching key exchange | 3 in 10 min | 14 Port Scan, 22 SSH |
 | **fail2ban** (`fail2ban.log`) | Every `Ban` (not `Restore Ban` or `Unban`) | 1 | Per jail: `sshd` → 18,22; `nginx-botsearch` → 19,21; `postfix*` → 11,18; others → 15 |
-| **Built-in honeypot** | Connections to decoy ports (default 2222, 2323, 5555) | 2 different ports, or 3 connections, in 24 h. A login attempt at the fake telnet prompt counts at once. One hit on one port is never reported. | 14 Port Scan plus 22 SSH or 23 IoT, per port; 18 Brute-Force for a login attempt |
+| **Built-in honeypot** | Connections to decoy ports (default 2222, 2323, 5555) | 2 different ports, or 3 connections, in 24 h. A login attempt at the fake telnet prompt counts on its own. One hit on one port is never reported. | 14 Port Scan plus 22 SSH or 23 IoT, per port; 18 Brute-Force for a login attempt |
 
-Events from the same address are merged into **one report**: the bot waits a short settle delay (2 min by default) before sending. Each address is reported at most once per cooldown (24 h by default).
+**Each report waits until the attack is over**, so it can describe all of it. When an address crosses a threshold, its report is queued and held:
+- it is sent once the address has been **quiet for 1 hour** (`quiet_period`);
+- an address that keeps going is reported once it has been **active for 24 hours** (`max_wait`, counted from its first event).
 
-Example comment, as sent to AbuseIPDB (one line; wrapped here):
+Everything the address does in the meantime, on any source, goes into that one report. Each address is reported at most once per cooldown (24 h by default).
+
+The comment carries the statistics for the whole episode:
+- when it started and ended, the number of events, how many hours it was active in, and its busiest hour;
+- SSH failed logins and their rate, and the number of non-existent usernames, with the most-tried ones and their counts;
+- scanner handshakes;
+- honeypot ports, login attempts and payloads;
+- fail2ban bans and jails.
+
+It is never longer than AbuseIPDB's 1,024-character limit. Example (one line; wrapped here):
 
 ```
-SSH brute-force: 11 failed login attempts between 2026-12-03 14:02:11 and 14:06:23 UTC;
-non-existent usernames tried: oracle, guest, ubuntu, git, test. Honeypot: unsolicited 1
-connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; login attempt on
-2323/telnet: "root\r\nxc3511\r\n". Banned by fail2ban (jail: sshd). Automated report by abusebot.
+Activity 2026-12-02 22:14 to 2026-12-03 13:52 UTC (15h 38m): 2,318 events, active in 11 of
+16 hours, peak 604 in one hour. SSH brute-force: 2,291 failed logins over 15h 37m (about 147
+an hour); 418 non-existent usernames tried, most often: admin (x212), user (x96), ubuntu
+(x81), test (x77), oracle (x54), postgres (x49), git (x40), ftpuser (x38) (+410 more). SSH
+scanning: 21 connections without a valid handshake (no SSH identification string). Honeypot:
+4 connections to 2 unused ports: 2222/ssh (x3), 2323/telnet, including 1 login attempt at a
+fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2222/ssh:
+"SSH-2.0-Go\r\n". Banned by fail2ban 2 times (jails: sshd, recidive). Automated report by abusebot.
 ```
+
+The report's timestamp on AbuseIPDB is the address's last activity.
 
 ### Privacy safeguards
 
@@ -38,7 +55,7 @@ connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; login attempt 
 Open `http://127.0.0.1:8080`. It listens on localhost by default; see [Reaching the dashboard](#reaching-the-dashboard). To use another port, see [Changing the dashboard port](#changing-the-dashboard-port).
 
 - **Overview**
-  - Reports today, this week and in total; the queue; events in the last 24 h, and how many of those addresses were not reported; average abuse score.
+  - Reports today, this week and in total; the queue, with each address's last activity and when its report goes out; events in the last 24 h, and how many of those addresses were not reported; average abuse score.
   - Reports per day (30 days) and events per hour by source (24 h). Both charts have hover tooltips and a table view.
   - **Budget and quota**: your daily limits, and AbuseIPDB's own remaining quota and reset time.
   - **Source health**: whether each log file or honeypot port is working, and when it last saw something.
@@ -141,6 +158,7 @@ Everything is in [`config.example.yml`](config.example.yml), with every default 
 | Setting | Why |
 |---|---|
 | `abuseipdb.dry_run` | Start with `true`, switch to `false` when the reports look right. |
+| `abuseipdb.quiet_period`, `max_wait` | How long a report waits: until the address has been quiet this long (default 1h), or at most this long after its activity began (default 24h). Set `quiet_period: 0s` to send as soon as a threshold is crossed. |
 | `ignore` | Your own IPs, office or VPN ranges, and anything that probes SSH for monitoring. |
 | `abuseipdb.redact` | Your domains, and your public IP if the server is behind cloud NAT. They never appear in a public report. |
 | `sources.ssh.path`, `mode` | The log is `/var/log/secure` on RHEL, Fedora and Alma. It is readable only by root there, so use `mode: journald` with the systemd install. |
@@ -186,13 +204,16 @@ A single connection to one decoy port is recorded and shown on the dashboard, bu
 |---|---|---|
 | `min_ports` | 2 | It connected to this many **different** decoy ports. Set it to 0 if you only run one decoy. |
 | `min_connections` | 3 | It connected this many times in total, on any decoy ports. |
-| `report_login_attempts` | `true` | It typed a username and then a password (blank counts) at a decoy that has `prompts`, such as the telnet one. This is reported at once, with 18 Brute-Force added. An HTTP request, TLS handshake or SSH client sent to that port is not mistaken for a login. |
+| `report_login_attempts` | `true` | It typed a username and then a password (blank counts) at a decoy that has `prompts`, such as the telnet one. This counts on its own, and adds 18 Brute-Force. An HTTP request, TLS handshake or SSH client sent to that port is not mistaken for a login. |
 
-Later hits from the same address merge into the queued report during the settle delay. The counts survive restarts: at startup the bot rebuilds them from the events stored in the last `window`.
+Later hits from the same address go into the same report, which waits until the address has been quiet (see `quiet_period`). The counts survive restarts: at startup the bot rebuilds them from the events stored in the last `window`.
 
 Internet-wide research scanners (Censys, Shodan and similar) that probe several decoy ports are still reported as port scans, which is accurate. If you would rather not report them, add their ranges to `ignore`.
 
-> **Upgrading from an earlier version?** Older example configs had `threshold: 1` and `window: 1h` under `sources.honeypot`. Delete the `threshold` line, which is now ignored with a warning in the log and in `abusebot verify`, and set `window: 24h`.
+> **Upgrading from an earlier version?** Older example configs had these lines, which are now ignored with a warning in the log and in `abusebot verify`:
+> - `settle_delay: 2m` under `abuseipdb`: delete it. `quiet_period` and `max_wait` replace it.
+> - `threshold: 1` under `sources.honeypot`: delete it.
+> - `window: 1h` under `sources.honeypot`: set it to `24h`.
 
 ### Reaching the dashboard
 
@@ -205,8 +226,9 @@ Keep the dashboard on `127.0.0.1` and either:
 ```
 auth.log / journald ─┐
 fail2ban.log ────────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
-honeypot ports ──────┘     │      (threshold within     (settle   (cooldown, daily budget,
-                           │       a window, per IP)    delay)     retries, 429 pauses)
+honeypot ports ──────┘     │      (threshold within     (waits for (cooldown, daily budget,
+                           │       a window, per IP)    1 h quiet,  retries, 429 pauses)
+                           │                            max 24 h)
                            ▼                                         │
                         SQLite ◄─────────── lookups (/check) ◄───────┘
                            │
@@ -216,6 +238,7 @@ honeypot ports ──────┘     │      (threshold within     (settle 
 
 How each part works:
 - **Log reading:** files are followed like `tail -F`. The bot survives rotation and truncation, and remembers its position across restarts, so lines are neither skipped nor read twice.
+- **Waiting:** a queued report goes out once its address has been quiet for `quiet_period`, or `max_wait` after its activity began. The comment is then built from every event in that span, plus the day before it, but nothing an earlier report already covered. Events are counted as they are read, so even a day of brute force with hundreds of thousands of attempts uses little memory. A report that still cannot be sent `pending_max_age` after `max_wait` (for example because the daily limit is used up) is dropped.
 - **Restarts:** the honeypot's counts are rebuilt from the database at startup, so a restart does not reset them. Addresses already reported stay in cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot caps concurrent connections at 64 and drops new ones beyond that, to stay safe under floods.
 - **AbuseIPDB limits:**

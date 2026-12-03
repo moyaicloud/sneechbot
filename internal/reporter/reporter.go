@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	maxRetries     = 5
-	retryBase      = 30 * time.Second
+	maxRetries = 5
+	retryBase  = 30 * time.Second
+	// evidenceWindow: a report also counts the address's events from up to
+	// this long before the activity that triggered it.
 	evidenceWindow = 24 * time.Hour
-	evidenceLimit  = 5000
 	authPause      = time.Hour
 )
 
@@ -117,13 +118,22 @@ func (r *Reporter) Trigger(ctx context.Context, t *detect.Trigger) error {
 		r.Logger.Debug("in cooldown, not reporting again", "ip", ip, "last", last)
 		return nil
 	}
-	created, err := r.Store.UpsertPending(ctx, ip, t.Categories, t.Source, now, now.Add(r.Cfg.SettleDelay.D()))
+	first, lastSeen := t.FirstSeen, t.Time
+	if lastSeen.IsZero() {
+		lastSeen = now
+	}
+	if first.IsZero() || first.After(lastSeen) {
+		first = lastSeen
+	}
+	created, err := r.Store.QueueReport(ctx, ip, t.Categories, t.Source, first, lastSeen, now, r.dueAt(first, lastSeen))
 	if err != nil {
 		return err
 	}
 	if created {
 		r.Logger.Info("report queued", "ip", ip, "rule", t.Rule, "reason", t.Reason, "count", t.Count,
-			"categories", abuseipdb.JoinCategories(t.Categories), "send_in", r.Cfg.SettleDelay.D().String())
+			"categories", abuseipdb.JoinCategories(t.Categories),
+			"sends_after_quiet", r.Cfg.QuietPeriod.D().String(),
+			"sends_by", first.Add(r.Cfg.MaxWait.D()).UTC().Format(time.RFC3339))
 	}
 	select {
 	case r.wake <- struct{}{}:
@@ -181,42 +191,95 @@ func (r *Reporter) ProcessDue(ctx context.Context) error {
 	return nil
 }
 
+// dueAt is when a report for activity from first to last is sent if
+// nothing more happens: after the quiet period, but no later than max_wait
+// after the activity began.
+func (r *Reporter) dueAt(first, last time.Time) time.Time {
+	quiet := last.Add(r.Cfg.QuietPeriod.D())
+	if deadline := first.Add(r.Cfg.MaxWait.D()); deadline.Before(quiet) {
+		return deadline
+	}
+	return quiet
+}
+
+// SendTime returns when a pending report will be sent, given the time of
+// the address's newest event (for the dashboard).
+func (r *Reporter) SendTime(rep store.Report, lastEvent time.Time) time.Time {
+	last := rep.LastSeen
+	if lastEvent.After(last) {
+		last = lastEvent
+	}
+	t := r.dueAt(rep.FirstSeen, last)
+	if rep.DueAt.After(t) { // held back by a retry or a pause
+		t = rep.DueAt
+	}
+	return t
+}
+
+// holdBack reports whether rep must wait longer because the address is
+// still active, and if so moves its due time. A report goes out once the
+// address has been quiet for quiet_period, or max_wait after its activity
+// began, whichever comes first.
+func (r *Reporter) holdBack(ctx context.Context, rep store.Report, now time.Time) (bool, error) {
+	last, err := r.Store.LastEventTime(ctx, rep.IP)
+	if err != nil {
+		return false, err
+	}
+	if last.Before(rep.LastSeen) {
+		last = rep.LastSeen
+	}
+	due := r.dueAt(rep.FirstSeen, last)
+	if !due.After(now) {
+		return false, nil
+	}
+	return true, r.Store.Postpone(ctx, rep.ID, due, last)
+}
+
 // send handles one pending report; stop means sending must pause.
 func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err error) {
 	now := r.Now()
-	if now.Sub(rep.CreatedAt) > r.Cfg.PendingMaxAge.D() {
+	if now.Sub(rep.CreatedAt) > r.Cfg.MaxWait.D()+r.Cfg.PendingMaxAge.D() {
 		r.Logger.Warn("report expired before it could be sent", "ip", rep.IP)
 		return false, r.Store.FinishReport(ctx, rep.ID, store.Finish{
-			Status: store.StatusExpired, Error: "not sent within pending_max_age" + lastErr(rep),
+			Status: store.StatusExpired, Error: "not sent within max_wait + pending_max_age" + lastErr(rep),
 		})
 	}
+	if wait, err := r.holdBack(ctx, rep, now); err != nil || wait {
+		return false, err
+	}
 
-	since := now.Add(-evidenceWindow)
+	// Gather every event in the episode, plus the day before it began,
+	// but nothing already covered by an earlier report.
+	since := rep.FirstSeen.Add(-evidenceWindow)
 	if last, err := r.Store.LastReported(ctx, rep.IP); err != nil {
 		return false, err
 	} else if last.After(since) {
 		since = last.Add(time.Second)
 	}
-	evs, err := r.Store.EventsForIP(ctx, rep.IP, since, evidenceLimit)
-	if err != nil {
+	ev := NewEvidence(r.Comment)
+	if err := r.Store.ForEachEventForIP(ctx, rep.IP, since, ev.Add); err != nil {
 		return false, err
 	}
-	comment := BuildComment(evs, r.Comment)
+	comment := ev.Comment()
 	first, last := rep.FirstSeen, rep.LastSeen
-	if len(evs) > 0 {
-		first, last = evs[0].Time, evs[len(evs)-1].Time
+	if ev.Count() > 0 {
+		first, last = ev.First(), ev.Last()
 	}
 	fin := store.Finish{
 		Comment:    comment,
 		Categories: rep.Categories,
 		FirstSeen:  first,
 		LastSeen:   last,
-		EventCount: len(evs),
+		EventCount: ev.Count(),
+	}
+	why := "quiet for " + r.Cfg.QuietPeriod.D().String()
+	if !now.Before(rep.FirstSeen.Add(r.Cfg.MaxWait.D())) {
+		why = "active for " + r.Cfg.MaxWait.D().String()
 	}
 
 	if r.Cfg.DryRun {
 		fin.Status, fin.SentAt = store.StatusDryRun, now
-		r.Logger.Info("dry run: would report", "ip", rep.IP,
+		r.Logger.Info("dry run: would report", "ip", rep.IP, "why", why, "events", ev.Count(),
 			"categories", abuseipdb.JoinCategories(rep.Categories), "comment", comment)
 		return false, r.Store.FinishReport(ctx, rep.ID, fin)
 	}
@@ -228,13 +291,15 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		return true, err
 	}
 
-	res, apiErr := r.API.Report(ctx, rep.IP, rep.Categories, comment, first)
+	// The timestamp is the latest activity, so the report shows when the
+	// address was last seen attacking; the comment gives the full span.
+	res, apiErr := r.API.Report(ctx, rep.IP, rep.Categories, comment, last)
 	var ae *abuseipdb.APIError
 	switch {
 	case apiErr == nil:
 		fin.Status, fin.SentAt = store.StatusSent, r.Now()
 		fin.Score = &res.AbuseConfidenceScore
-		r.Logger.Info("reported", "ip", rep.IP, "categories", abuseipdb.JoinCategories(rep.Categories),
+		r.Logger.Info("reported", "ip", rep.IP, "why", why, "events", ev.Count(), "categories", abuseipdb.JoinCategories(rep.Categories),
 			"abuse_confidence_score", res.AbuseConfidenceScore)
 		return false, r.Store.FinishReport(ctx, rep.ID, fin)
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,16 +22,18 @@ import (
 type fakeAPI struct {
 	mu      sync.Mutex
 	reports []string
+	times   []time.Time
 	err     error
 	checks  int
 }
 
-func (f *fakeAPI) Report(_ context.Context, ip string, cats []int, comment string, _ time.Time) (*abuseipdb.ReportResult, error) {
+func (f *fakeAPI) Report(_ context.Context, ip string, cats []int, comment string, ts time.Time) (*abuseipdb.ReportResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
+	f.times = append(f.times, ts)
 	f.reports = append(f.reports, ip+" "+abuseipdb.JoinCategories(cats)+" "+comment)
 	return &abuseipdb.ReportResult{IPAddress: ip, AbuseConfidenceScore: 42}, nil
 }
@@ -57,6 +60,9 @@ func setup(t *testing.T, dry bool) (*Reporter, *store.Store, *fakeAPI, *clock) {
 	cfg := config.Default().AbuseIPDB
 	cfg.DryRun = dry
 	cfg.APIKey = "k"
+	// Short waits keep these tests about sending; TestWaitsForQuiet covers
+	// the defaults.
+	cfg.QuietPeriod = config.Duration(2 * time.Minute)
 	clk := &clock{t: time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)}
 	api := &fakeAPI{}
 	r := &Reporter{Store: st, API: api, Cfg: &cfg, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clk.now}
@@ -208,5 +214,108 @@ func TestBudget(t *testing.T) {
 	_ = r.ProcessDue(ctx)
 	if len(api.reports) != 1 || r.Status().PauseReason == "" {
 		t.Fatalf("budget not enforced: %v %+v", api.reports, r.Status())
+	}
+}
+
+// attack stores one failed login from the attacker at the clock's time.
+func attack(t *testing.T, st *store.Store, clk *clock) {
+	t.Helper()
+	if err := st.InsertEvent(context.Background(), event.Event{Time: clk.now(), IP: netip.MustParseAddr(attacker),
+		Source: "ssh", Kind: event.KindAuthFail}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func withDefaultWaits(r *Reporter) {
+	d := config.Default().AbuseIPDB
+	r.Cfg.QuietPeriod, r.Cfg.MaxWait, r.Cfg.PendingMaxAge = d.QuietPeriod, d.MaxWait, d.PendingMaxAge
+}
+
+func TestWaitsForQuiet(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	withDefaultWaits(r)
+	ctx := context.Background()
+	start := clk.now()
+	trigger(t, r, st, clk, "ssh", 18, 22)
+	// Still attacking every 10 minutes for 3 hours: nothing is sent.
+	for i := 0; i < 18; i++ {
+		clk.add(10 * time.Minute)
+		attack(t, st, clk)
+		if err := r.ProcessDue(ctx); err != nil || len(api.reports) != 0 {
+			t.Fatalf("sent while the address was active (%s in): %v %v", clk.now().Sub(start), err, api.reports)
+		}
+	}
+	lastAttack := clk.now()
+	// 59 minutes of quiet is not enough.
+	clk.add(59 * time.Minute)
+	_ = r.ProcessDue(ctx)
+	if len(api.reports) != 0 {
+		t.Fatal("sent before an hour of quiet")
+	}
+	// The dashboard's estimate agrees.
+	reps, _ := st.ReportsForIP(ctx, attacker)
+	if got := r.SendTime(reps[0], lastAttack); !got.Equal(lastAttack.Add(time.Hour)) {
+		t.Fatalf("SendTime = %v, want %v", got, lastAttack.Add(time.Hour))
+	}
+	clk.add(2 * time.Minute)
+	if err := r.ProcessDue(ctx); err != nil || len(api.reports) != 1 {
+		t.Fatalf("not sent after an hour of quiet: %v %v", err, api.reports)
+	}
+	if !api.times[0].Equal(lastAttack) {
+		t.Errorf("timestamp = %v, want the last activity %v", api.times[0], lastAttack)
+	}
+	reps, _ = st.ReportsForIP(ctx, attacker)
+	if reps[0].EventCount != 19 || !reps[0].FirstSeen.Equal(start) || !reps[0].LastSeen.Equal(lastAttack) {
+		t.Fatalf("report = %+v", reps[0])
+	}
+	if !strings.Contains(reps[0].Comment, "Activity 2026-12-03 14:00 to 17:00 UTC (3h 0m): 19 events, active in 4 of 4 hours") ||
+		!strings.Contains(reps[0].Comment, "19 failed logins over 3h 0m") {
+		t.Fatalf("comment = %s", reps[0].Comment)
+	}
+}
+
+func TestMaxWaitForNonStopAttacker(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	withDefaultWaits(r)
+	ctx := context.Background()
+	start := clk.now()
+	trigger(t, r, st, clk, "ssh", 18, 22)
+	for clk.now().Sub(start) < 30*time.Hour && len(api.reports) == 0 {
+		clk.add(10 * time.Minute)
+		attack(t, st, clk)
+		if err := r.ProcessDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(api.reports) != 1 {
+		t.Fatal("a non-stop attacker was never reported")
+	}
+	if took := clk.now().Sub(start); took != 24*time.Hour {
+		t.Fatalf("reported after %s, want 24h", took)
+	}
+	reps, _ := st.ReportsForIP(ctx, attacker)
+	if reps[0].EventCount != 145 || !strings.Contains(reps[0].Comment, "(24h 0m): 145 events, active in 25 of 25 hours") {
+		t.Fatalf("report = %+v", reps[0])
+	}
+}
+
+func TestExpiresAfterMaxWaitPlusPendingAge(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	withDefaultWaits(r)
+	api.err = &abuseipdb.APIError{Status: http.StatusUnauthorized, Detail: "bad key"}
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(2 * time.Hour)
+	_ = r.ProcessDue(context.Background()) // rejected key: paused, stays pending
+	clk.add(45 * time.Hour)                // created 47h ago: still within 24h + 24h
+	r.pausedUntil = time.Time{}
+	_ = r.ProcessDue(context.Background())
+	if reps, _ := st.ReportsForIP(context.Background(), attacker); reps[0].Status != store.StatusPending {
+		t.Fatalf("expired too early: %+v", reps[0])
+	}
+	clk.add(2 * time.Hour)
+	r.pausedUntil = time.Time{}
+	_ = r.ProcessDue(context.Background())
+	if reps, _ := st.ReportsForIP(context.Background(), attacker); reps[0].Status != store.StatusExpired {
+		t.Fatalf("status = %s, want expired", reps[0].Status)
 	}
 }

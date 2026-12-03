@@ -30,7 +30,8 @@ type Trigger struct {
 	Rule       string
 	Categories []int
 	Count      int
-	Time       time.Time
+	Time       time.Time // the event that fired the rule
+	FirstSeen  time.Time // the first event counted in the rule's window
 	// Reason says what fired the rule, e.g. "3 events" or "2 ports".
 	Reason string
 }
@@ -172,6 +173,7 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 		Categories: w.cats,
 		Count:      w.count,
 		Time:       ev.Time,
+		FirstSeen:  w.start,
 		Reason:     reason,
 	}
 }

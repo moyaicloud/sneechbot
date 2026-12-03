@@ -212,6 +212,11 @@ type ReportView struct {
 	CountryCode string `json:"country_code"`
 	ISP         string `json:"isp"`
 	UsageType   string `json:"usage_type"`
+	// For pending reports, filled in by the dashboard: the address's newest
+	// event, and when the report will be sent if nothing more happens.
+	LastEvent time.Time `json:"last_event,omitzero"`
+	SendAt    time.Time `json:"send_at,omitzero"` // if nothing more happens
+	SendBy    time.Time `json:"send_by,omitzero"` // at the latest (max_wait)
 }
 
 func (s *Store) reportViews(ctx context.Context, q string, args ...any) ([]ReportView, error) {

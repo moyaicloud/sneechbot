@@ -244,6 +244,42 @@ func (s *Store) EventsForIP(ctx context.Context, ip string, since time.Time, lim
 	return scanEvents(rows)
 }
 
+// LastEventTime returns the time of the newest stored event from ip, or
+// the zero time if there is none.
+func (s *Store) LastEventTime(ctx context.Context, ip string) (time.Time, error) {
+	var ts sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(ts) FROM events WHERE ip = ?`, ip).Scan(&ts); err != nil {
+		return time.Time{}, err
+	}
+	if !ts.Valid {
+		return time.Time{}, nil
+	}
+	return fromUnix(ts.Int64), nil
+}
+
+// ForEachEventForIP calls fn for every event from ip at or after since,
+// oldest first, without loading them all into memory: a day of brute
+// force can be hundreds of thousands of rows.
+func (s *Store) ForEachEventForIP(ctx context.Context, ip string, since time.Time, fn func(EventRow)) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, ts, ip, source, kind, port, username, detail FROM events
+		 WHERE ip = ? AND ts >= ? ORDER BY ts, id`, ip, unix(since))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e EventRow
+		var ts int64
+		if err := rows.Scan(&e.ID, &ts, &e.IP, &e.Source, &e.Kind, &e.Port, &e.Username, &e.Detail); err != nil {
+			return err
+		}
+		e.Time = fromUnix(ts)
+		fn(e)
+	}
+	return rows.Err()
+}
+
 // EventsBySource returns the newest limit events from source at or after
 // since, oldest first. Used to rebuild detector state after a restart.
 func (s *Store) EventsBySource(ctx context.Context, source string, since time.Time, limit int) ([]EventRow, error) {
@@ -367,6 +403,14 @@ func (s *Store) LastReported(ctx context.Context, ip string) (time.Time, error) 
 // source into the existing one. The due time of an existing row is kept so a
 // steady trickle of events cannot postpone a report forever.
 func (s *Store) UpsertPending(ctx context.Context, ip string, cats []int, source string, now, due time.Time) (created bool, err error) {
+	return s.QueueReport(ctx, ip, cats, source, now, now, now, due)
+}
+
+// QueueReport creates the pending report for ip, or merges into it: the
+// categories and sources are joined, first_seen/last_seen widened, and
+// due_at moved earlier if due is earlier. firstSeen and lastSeen are the
+// times of the activity; now is when the report is queued.
+func (s *Store) QueueReport(ctx context.Context, ip string, cats []int, source string, firstSeen, lastSeen, now, due time.Time) (created bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -384,13 +428,16 @@ func (s *Store) UpsertPending(ctx context.Context, ip string, cats []int, source
 			`INSERT INTO reports(ip, status, categories, sources, first_seen, last_seen, due_at, created_at)
 			 VALUES(?, 'pending', ?, ?, ?, ?, ?, ?)`,
 			ip, abuseipdb.JoinCategories(abuseipdb.MergeCategories(cats)), source,
-			unix(now), unix(now), unix(due), unix(now))
+			unix(firstSeen), unix(lastSeen), unix(due), unix(now))
 		created = true
 	case err == nil:
 		merged := abuseipdb.MergeCategories(abuseipdb.ParseCategories(oldCats), cats)
 		_, err = tx.ExecContext(ctx,
-			`UPDATE reports SET categories = ?, sources = ?, last_seen = ? WHERE id = ?`,
-			abuseipdb.JoinCategories(merged), mergeList(splitList(oldSrcs), source), unix(now), id)
+			`UPDATE reports SET categories = ?, sources = ?,
+			   first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?), due_at = MIN(due_at, ?)
+			 WHERE id = ?`,
+			abuseipdb.JoinCategories(merged), mergeList(splitList(oldSrcs), source),
+			unix(firstSeen), unix(lastSeen), unix(due), id)
 	}
 	if err != nil {
 		return false, err
@@ -462,6 +509,15 @@ func (s *Store) FinishReport(ctx context.Context, id int64, f Finish) error {
 }
 
 // Reschedule records a failed attempt and moves the due time.
+// Postpone moves a pending report's due time (the address is still
+// active) and records when it was last seen. Retries are untouched.
+func (s *Store) Postpone(ctx context.Context, id int64, due, lastSeen time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE reports SET due_at = ?, last_seen = MAX(last_seen, ?) WHERE id = ? AND status = 'pending'`,
+		unix(due), unix(lastSeen), id)
+	return err
+}
+
 func (s *Store) Reschedule(ctx context.Context, id int64, retries int, due time.Time, errMsg string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE reports SET retries = ?, due_at = ?, error = ? WHERE id = ? AND status = 'pending'`,

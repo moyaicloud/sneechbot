@@ -38,8 +38,11 @@
         {{if .APIScore}}<span class="muted">· score at report time {{deref .APIScore}}</span>{{end}}
       </div>
       <div>{{template "cats" .Categories}} {{template "sources" .Sources}}</div>
+      {{if and (eq .Status "pending") $.Wait}}{{with $.Wait}}
+      <p class="small muted">Waiting for the attack to stop, so the report can describe all of it. It is sent once the address has been quiet for {{.Quiet}}: {{if after .SendAt}}<span title="{{ts .SendAt}}">{{ago .SendAt}}</span>{{else}}now{{end}} if nothing more happens. If it keeps going, it is sent {{.MaxWait}} after it began, <span title="{{ts .Deadline}}">{{ago .Deadline}}</span>. Last activity <span title="{{ts .LastEvent}}">{{ago .LastEvent}}</span>.</p>
+      {{end}}{{end}}
       {{if .Comment}}<blockquote class="comment">{{.Comment}}</blockquote>{{end}}
-      <div class="muted small">{{comma .EventCount}} event{{if ne .EventCount 1}}s{{end}} from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>
+      {{if ne .Status "pending"}}<div class="muted small">{{comma .EventCount}} event{{if ne .EventCount 1}}s{{end}} from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>{{else if .Retries}}<div class="muted small">{{.Retries}} retries</div>{{end}}
       {{if .Error}}<div class="small error-text">{{.Error}}</div>{{end}}
     </article>
     {{else}}

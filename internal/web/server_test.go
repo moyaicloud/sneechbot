@@ -154,6 +154,32 @@ func TestListenPortInUse(t *testing.T) {
 	}
 }
 
+func TestPendingReportExplainsWait(t *testing.T) {
+	s, st := newServer(t, "")
+	seed(t, st) // 45.135.232.11 has a pending report
+	_ = st.InsertEvent(context.Background(), event.Event{Time: now.Add(-10 * time.Minute),
+		IP: netip.MustParseAddr("45.135.232.11"), Source: event.SourceHoneypot, Kind: event.KindConnect, Port: 2222})
+	s.d.SendTime = func(rep store.Report, last time.Time) time.Time { return last.Add(time.Hour) }
+
+	_, body := get(t, s, "/")
+	for _, want := range []string{"quiet for 1 hour (or active for 24 hours)", "Last activity", "10m ago", "in 50m",
+		"at the latest in 24h"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("queue missing %q", want)
+		}
+	}
+	_, body = get(t, s, "/ip/45.135.232.11")
+	for _, want := range []string{"Waiting for the attack to stop", "quiet for 1 hour: <span", "in 50m",
+		"sent 24 hours after it began"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ip page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "0 events from") {
+		t.Error("pending report shows an event count of 0")
+	}
+}
+
 func TestWindowText(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		24 * time.Hour: "24 hours", time.Hour: "1 hour", 10 * time.Minute: "10 minutes",

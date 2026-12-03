@@ -19,6 +19,7 @@ func (s *Server) funcs() template.FuncMap {
 		"comma":         commaAny,
 		"portLabel":     s.portLabel,
 		"ago":           func(t time.Time) string { return ago(t, s.d.Now()) },
+		"after":         func(t time.Time) bool { return t.After(s.d.Now()) },
 		"ts":            fmtTime,
 		"short":         shortTime,
 		"iso":           func(t time.Time) string { return t.UTC().Format(time.RFC3339) },

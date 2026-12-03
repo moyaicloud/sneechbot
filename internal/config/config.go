@@ -58,12 +58,23 @@ type Config struct {
 
 // AbuseIPDB holds API and reporting settings.
 type AbuseIPDB struct {
-	APIKey           string   `yaml:"api_key"`
-	BaseURL          string   `yaml:"base_url"`
-	DryRun           bool     `yaml:"dry_run"`
-	ReportCooldown   Duration `yaml:"report_cooldown"`
+	APIKey         string   `yaml:"api_key"`
+	BaseURL        string   `yaml:"base_url"`
+	DryRun         bool     `yaml:"dry_run"`
+	ReportCooldown Duration `yaml:"report_cooldown"`
+	// QuietPeriod: a queued report is sent once the address has been
+	// silent this long, so it describes the whole episode.
+	QuietPeriod Duration `yaml:"quiet_period"`
+	// MaxWait: an address that never goes quiet is reported once it has
+	// been active this long (counted from its first event).
+	MaxWait Duration `yaml:"max_wait"`
+	// PendingMaxAge: how long a report may stay unsent after MaxWait (for
+	// example while AbuseIPDB's daily limit pauses sending) before it is
+	// dropped.
+	PendingMaxAge Duration `yaml:"pending_max_age"`
+	// SettleDelay is no longer used (replaced by QuietPeriod and MaxWait).
+	// It is still accepted so older config files load; Validate warns.
 	SettleDelay      Duration `yaml:"settle_delay"`
-	PendingMaxAge    Duration `yaml:"pending_max_age"`
 	MaxReportsPerDay int      `yaml:"max_reports_per_day"`
 	Enrich           bool     `yaml:"enrich"`
 	EnrichTTL        Duration `yaml:"enrich_ttl"`
@@ -166,7 +177,8 @@ func Default() *Config {
 		AbuseIPDB: AbuseIPDB{
 			BaseURL:          "https://api.abuseipdb.com/api/v2/",
 			ReportCooldown:   Duration(24 * time.Hour),
-			SettleDelay:      Duration(2 * time.Minute),
+			QuietPeriod:      Duration(time.Hour),
+			MaxWait:          Duration(24 * time.Hour),
 			PendingMaxAge:    Duration(24 * time.Hour),
 			MaxReportsPerDay: 950,
 			Enrich:           true,
@@ -324,8 +336,18 @@ func (c *Config) Validate() error {
 	if a.ReportCooldown.D() < 15*time.Minute {
 		add("abuseipdb.report_cooldown must be at least 15m (AbuseIPDB rejects repeat reports within 15 minutes)")
 	}
-	if a.SettleDelay.D() < 0 || a.SettleDelay.D() > time.Hour {
-		add("abuseipdb.settle_delay must be between 0s and 1h")
+	if a.SettleDelay != 0 {
+		c.Warnings = append(c.Warnings, fmt.Sprintf(
+			"abuseipdb.settle_delay (%s) is no longer used and is ignored: a report is now sent after "+
+				"quiet_period without activity, or after max_wait; remove the line", a.SettleDelay.D()))
+	}
+	if a.QuietPeriod.D() < 0 || a.QuietPeriod.D() > 24*time.Hour {
+		add("abuseipdb.quiet_period must be between 0s and 24h")
+	}
+	if a.MaxWait.D() < time.Minute || a.MaxWait.D() > 7*24*time.Hour {
+		add("abuseipdb.max_wait must be between 1m and 168h (7 days)")
+	} else if a.QuietPeriod.D() > a.MaxWait.D() {
+		add("abuseipdb.quiet_period (%s) must not be longer than max_wait (%s)", a.QuietPeriod.D(), a.MaxWait.D())
 	}
 	if a.PendingMaxAge.D() < time.Minute {
 		add("abuseipdb.pending_max_age must be at least 1m")

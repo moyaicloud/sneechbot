@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, s string) string {
@@ -70,6 +71,9 @@ func TestValidationErrors(t *testing.T) {
 		"web port high":  "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:70000'}",
 		"web no port":    "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1'}",
 		"web on decoy":   "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:2222'}",
+		"quiet > wait":   "abuseipdb: {dry_run: true, quiet_period: 2h, max_wait: 1h}",
+		"wait too short": "abuseipdb: {dry_run: true, max_wait: 10s}",
+		"quiet too long": "abuseipdb: {dry_run: true, quiet_period: 25h, max_wait: 48h}",
 		"one connection": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_connections: 1}}",
 		"min ports one":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 1}}",
 		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 4}}",
@@ -168,5 +172,17 @@ func TestWebPortEnv(t *testing.T) {
 	t.Setenv("ABUSEBOT_WEB_LISTEN", "0.0.0.0:9090")
 	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil {
 		t.Fatal("public dashboard without a password was accepted")
+	}
+}
+
+func TestOldSettleDelayWarns(t *testing.T) {
+	t.Setenv("ABUSEIPDB_API_KEY", "")
+	c, err := Load(write(t, "abuseipdb: {dry_run: true, settle_delay: 2m}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "settle_delay") ||
+		c.AbuseIPDB.QuietPeriod.D() != time.Hour || c.AbuseIPDB.MaxWait.D() != 24*time.Hour {
+		t.Fatalf("warnings=%v abuseipdb=%+v", c.Warnings, c.AbuseIPDB)
 	}
 }

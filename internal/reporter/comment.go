@@ -1,9 +1,10 @@
 package reporter
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,118 +28,321 @@ type CommentOptions struct {
 	MaxLen int
 }
 
-// BuildComment summarises the evidence for one address. It never includes
-// raw log lines, our own addresses or names of real accounts.
-func BuildComment(evs []store.EventRow, o CommentOptions) string {
+// maxUsernames bounds how many distinct usernames are counted one by one;
+// any beyond that are only counted in total, so memory stays bounded.
+const maxUsernames = 10000
+
+// Evidence accumulates statistics about one address's events, one event at
+// a time, and writes them up as a report comment. It never includes raw
+// log lines, our own addresses or names of real accounts.
+type Evidence struct {
+	o   CommentOptions
+	red func(string) string
+
+	total       int
+	first, last time.Time
+	perHour     map[int64]int // events per clock hour (unix hour)
+
+	auth                int
+	authFirst, authLast time.Time
+	users               map[string]int
+	userOrder           []string
+	otherUsers          int // distinct usernames beyond maxUsernames
+
+	scans   int
+	scanWhy orderedSet
+
+	hp        int
+	hpPorts   map[int]int
+	hpLogins  int
+	hpPayload map[int]string
+	hpLogin   map[int]bool
+
+	bans  int
+	jails orderedSet
+}
+
+// NewEvidence returns an empty tally.
+func NewEvidence(o CommentOptions) *Evidence {
 	if o.PortLabel == nil {
 		o.PortLabel = strconv.Itoa
 	}
-	// Redact each piece before anything is cut to width: a truncated
-	// hostname would no longer match the redaction pattern.
-	red := newRedactor(o.Redact)
-	var (
-		auth, scans           int
-		authFirst, authLast   time.Time
-		scanFirst, scanLast   time.Time
-		users, scanWhy, jails orderedSet
-		hpCount               int
-		hpFirst, hpLast       time.Time
-		hpPorts               = map[int]int{}
-		hpPayload             = map[int]string{}
-		hpLogin               = map[int]bool{}
-		bans                  int
-	)
-	span := func(first, last *time.Time, t time.Time) {
-		if first.IsZero() || t.Before(*first) {
-			*first = t
+	return &Evidence{
+		o: o,
+		// Redact each piece before anything is cut to width: a truncated
+		// hostname would no longer match the redaction pattern.
+		red:       newRedactor(o.Redact),
+		perHour:   map[int64]int{},
+		users:     map[string]int{},
+		hpPorts:   map[int]int{},
+		hpPayload: map[int]string{},
+		hpLogin:   map[int]bool{},
+	}
+}
+
+// Count is the number of events added.
+func (e *Evidence) Count() int { return e.total }
+
+// First and Last are the times of the oldest and newest events added.
+func (e *Evidence) First() time.Time { return e.first }
+func (e *Evidence) Last() time.Time  { return e.last }
+
+// Add counts one event.
+func (e *Evidence) Add(r store.EventRow) {
+	e.total++
+	span(&e.first, &e.last, r.Time)
+	e.perHour[r.Time.Unix()/3600]++
+	switch r.Source {
+	case event.SourceSSH:
+		switch r.Kind {
+		case event.KindScan:
+			e.scans++
+			e.scanWhy.add(e.red(r.Detail))
+		default:
+			e.auth++
+			span(&e.authFirst, &e.authLast, r.Time)
+			if r.Kind == event.KindInvalidUser && r.Username != "" {
+				e.addUser(e.red(r.Username))
+			}
 		}
-		if t.After(*last) {
-			*last = t
+	case event.SourceFail2ban:
+		e.bans++
+		e.jails.add(e.red(r.Detail))
+	case event.SourceHoneypot:
+		e.hp++
+		e.hpPorts[r.Port]++
+		login := r.Kind == event.KindLogin
+		if login {
+			e.hpLogins++
+		}
+		// Keep one payload per port, preferring a login attempt.
+		if _, ok := e.hpPayload[r.Port]; (!ok || login && !e.hpLogin[r.Port]) &&
+			r.Detail != "" && !strings.HasPrefix(r.Detail, "connection dropped") {
+			e.hpPayload[r.Port] = e.red(r.Detail)
+			e.hpLogin[r.Port] = login
 		}
 	}
-	for _, e := range evs {
-		switch e.Source {
-		case event.SourceSSH:
-			switch e.Kind {
-			case event.KindScan:
-				scans++
-				span(&scanFirst, &scanLast, e.Time)
-				scanWhy.add(red(e.Detail))
-			default:
-				auth++
-				span(&authFirst, &authLast, e.Time)
-				if e.Kind == event.KindInvalidUser && e.Username != "" {
-					users.add(red(e.Username))
-				}
+}
+
+func (e *Evidence) addUser(u string) {
+	if _, ok := e.users[u]; ok {
+		e.users[u]++
+		return
+	}
+	if len(e.users) >= maxUsernames {
+		e.otherUsers++ // approximate: repeats of an uncounted name count again
+		return
+	}
+	e.users[u] = 1
+	e.userOrder = append(e.userOrder, u)
+}
+
+// BuildComment summarises evs; see Evidence.
+func BuildComment(evs []store.EventRow, o CommentOptions) string {
+	e := NewEvidence(o)
+	for _, r := range evs {
+		e.Add(r)
+	}
+	return e.Comment()
+}
+
+// Comment writes the statistics up, within the comment length limit. The
+// suffix is always kept; the body is cut if it has to be.
+func (e *Evidence) Comment() string {
+	var parts []string
+	if e.total > 0 {
+		parts = append(parts, e.summary())
+	}
+	if e.auth > 0 {
+		s := "SSH brute-force: " + plural(e.auth, "failed login") + rate(e.auth, e.authFirst, e.authLast)
+		if n := len(e.users) + e.otherUsers; n > 0 {
+			s += fmt.Sprintf("; %s tried", plural(n, "non-existent username"))
+			if n > 1 {
+				s += ", most often"
 			}
-		case event.SourceFail2ban:
-			bans++
-			jails.add(red(e.Detail))
-		case event.SourceHoneypot:
-			hpCount++
-			span(&hpFirst, &hpLast, e.Time)
-			hpPorts[e.Port]++
-			// Keep one payload per port, preferring a login attempt.
-			login := e.Kind == event.KindLogin
-			if _, ok := hpPayload[e.Port]; (!ok || login && !hpLogin[e.Port]) &&
-				e.Detail != "" && !strings.HasPrefix(e.Detail, "connection dropped") {
-				hpPayload[e.Port] = red(e.Detail)
-				hpLogin[e.Port] = login
-			}
+			s += ": " + e.topUsers(8, 24)
 		}
+		parts = append(parts, s+".")
+	}
+	if e.scans > 0 {
+		parts = append(parts, fmt.Sprintf("SSH scanning: %s without a valid handshake (%s).",
+			plural(e.scans, "connection"), e.scanWhy.join(3, 60)))
+	}
+	if e.hp > 0 {
+		parts = append(parts, e.honeypot())
+	}
+	if e.bans > 0 {
+		s := "Banned by fail2ban"
+		if e.bans > 1 {
+			s += fmt.Sprintf(" %d times", e.bans)
+		}
+		label := "jail"
+		if len(e.jails.items) > 1 {
+			label = "jails"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s: %s).", s, label, e.jails.join(5, 40)))
 	}
 
-	var parts []string
-	if auth > 0 {
-		s := fmt.Sprintf("SSH brute-force: %s %s", plural(auth, "failed login attempt"), timeRange(authFirst, authLast))
-		if len(users.items) > 0 {
-			s += "; non-existent usernames tried: " + users.join(10, 24)
-		}
-		parts = append(parts, s+".")
+	max := e.o.MaxLen
+	if max <= 0 {
+		max = abuseipdb.MaxCommentLen
 	}
-	if scans > 0 {
-		parts = append(parts, fmt.Sprintf("SSH scanning: %s without a valid handshake (%s) %s.",
-			plural(scans, "connection"), scanWhy.join(3, 60), timeRange(scanFirst, scanLast)))
+	body := clean(e.red(strings.Join(parts, " ")))
+	suffix := clean(e.o.Suffix)
+	if suffix == "" {
+		return truncate(body, max)
 	}
-	if hpCount > 0 {
-		ports := make([]int, 0, len(hpPorts))
-		for p := range hpPorts {
-			ports = append(ports, p)
+	if body == "" {
+		return truncate(suffix, max)
+	}
+	if room := max - len(suffix) - 1; room >= 40 {
+		return truncate(body, room) + " " + suffix
+	}
+	return truncate(body+" "+suffix, max)
+}
+
+// summary is the opening line: when, how much, and how steadily.
+func (e *Evidence) summary() string {
+	const full, short = "2006-01-02 15:04:05", "2006-01-02 15:04"
+	first, last := e.first.UTC(), e.last.UTC()
+	d := last.Sub(first)
+	switch {
+	case e.total == 1:
+		return fmt.Sprintf("Seen once at %s UTC.", first.Format(full))
+	case d < time.Second:
+		return fmt.Sprintf("%s at %s UTC.", plural(e.total, "event"), first.Format(full))
+	case d < time.Hour:
+		end := last.Format("15:04:05")
+		if first.Format("2006-01-02") != last.Format("2006-01-02") {
+			end = last.Format(full)
 		}
-		sort.Ints(ports)
-		labels := make([]string, len(ports))
-		for i, p := range ports {
-			labels[i] = o.PortLabel(p)
-			if n := hpPorts[p]; n > 1 {
-				labels[i] += fmt.Sprintf(" (x%d)", n)
-			}
+		return fmt.Sprintf("Activity %s to %s UTC (%s): %s.", first.Format(full), end, duration(d), plural(e.total, "event"))
+	}
+	hours := int(last.Unix()/3600-first.Unix()/3600) + 1
+	peak := 0
+	for _, n := range e.perHour {
+		peak = max(peak, n)
+	}
+	end := last.Format(short)
+	if first.Format("2006-01-02") == last.Format("2006-01-02") {
+		end = last.Format("15:04")
+	}
+	return fmt.Sprintf("Activity %s to %s UTC (%s): %s, active in %d of %d hours, peak %s in one hour.",
+		first.Format(short), end, duration(d), plural(e.total, "event"),
+		len(e.perHour), hours, commas(peak))
+}
+
+func (e *Evidence) honeypot() string {
+	ports := make([]int, 0, len(e.hpPorts))
+	for p := range e.hpPorts {
+		ports = append(ports, p)
+	}
+	slices.Sort(ports)
+	labels := make([]string, len(ports))
+	for i, p := range ports {
+		labels[i] = e.o.PortLabel(p)
+		if n := e.hpPorts[p]; n > 1 {
+			labels[i] += " (x" + commas(n) + ")"
 		}
-		s := fmt.Sprintf("Honeypot: unsolicited %s to unused port %s %s",
-			plural(hpCount, "connection"), strings.Join(labels, ", "), timeRange(hpFirst, hpLast))
-		// Show up to two payloads, login attempts first.
-		shown := 0
-		for _, wantLogin := range []bool{true, false} {
-			for _, p := range ports {
-				if pl, ok := hpPayload[p]; ok && hpLogin[p] == wantLogin && shown < 2 {
-					verb := "sent on"
-					if wantLogin {
-						verb = "login attempt on"
-					}
-					// Already escaped by sources.SanitizeText; %q would double it.
-					s += fmt.Sprintf("; %s %s: \"%s\"", verb, o.PortLabel(p), cut(pl, 80))
-					shown++
+	}
+	noun := "unused port"
+	if len(ports) > 1 {
+		noun = fmt.Sprintf("%d unused ports:", len(ports))
+	}
+	s := fmt.Sprintf("Honeypot: %s to %s %s", plural(e.hp, "connection"), noun, strings.Join(labels, ", "))
+	if e.hpLogins > 0 {
+		s += fmt.Sprintf(", including %s at a fake login prompt", plural(e.hpLogins, "login attempt"))
+	}
+	// Show up to two payloads, login attempts first.
+	shown := 0
+	for _, wantLogin := range []bool{true, false} {
+		for _, p := range ports {
+			if pl, ok := e.hpPayload[p]; ok && e.hpLogin[p] == wantLogin && shown < 2 {
+				verb := "sent on"
+				if wantLogin {
+					verb = "login attempt on"
 				}
+				// Already escaped by sources.SanitizeText; %q would double it.
+				s += fmt.Sprintf("; %s %s: \"%s\"", verb, e.o.PortLabel(p), cut(pl, 80))
+				shown++
 			}
 		}
-		parts = append(parts, s+".")
 	}
-	if bans > 0 {
-		parts = append(parts, fmt.Sprintf("Banned by fail2ban (jail: %s).", jails.join(5, 40)))
+	return s + "."
+}
+
+// topUsers lists the most-tried usernames with their counts.
+func (e *Evidence) topUsers(n, width int) string {
+	order := slices.Clone(e.userOrder)
+	slices.SortStableFunc(order, func(a, b string) int { return cmp.Compare(e.users[b], e.users[a]) })
+	shown := order[:min(n, len(order))]
+	out := make([]string, len(shown))
+	for i, u := range shown {
+		out[i] = cut(u, width)
+		if c := e.users[u]; c > 1 {
+			out[i] += " (x" + commas(c) + ")"
+		}
 	}
-	if o.Suffix != "" {
-		parts = append(parts, o.Suffix)
+	s := strings.Join(out, ", ")
+	if more := len(order) - len(shown) + e.otherUsers; more > 0 {
+		s += fmt.Sprintf(" (+%s more)", commas(more))
 	}
-	return finish(red(strings.Join(parts, " ")), o)
+	return s
+}
+
+// rate describes how fast n events came between first and last.
+func rate(n int, first, last time.Time) string {
+	d := last.Sub(first)
+	switch {
+	case n < 2 || d < time.Second:
+		return ""
+	case d < time.Hour:
+		return " in " + duration(d)
+	}
+	return fmt.Sprintf(" over %s (about %s an hour)", duration(d), commas(int(float64(n)/d.Hours()+0.5)))
+}
+
+func span(first, last *time.Time, t time.Time) {
+	if first.IsZero() || t.Before(*first) {
+		*first = t
+	}
+	if t.After(*last) {
+		*last = t
+	}
+}
+
+// duration writes d compactly: "45s", "4m 12s", "19h 39m", "2d 3h".
+func duration(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%dd %dh", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+// commas writes n with thousands separators.
+func commas(n int) string {
+	s := strconv.Itoa(n)
+	if n < 0 || len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	pre := len(s) % 3
+	if pre > 0 {
+		b.WriteString(s[:pre])
+	}
+	for i := pre; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }
 
 // newRedactor returns a function replacing every redact term (case-insensitive).
@@ -157,18 +361,14 @@ func newRedactor(terms []string) func(string) string {
 	}
 }
 
-func finish(s string, o CommentOptions) string {
-	s = strings.Map(func(r rune) rune {
+// clean strips control characters and invalid UTF-8.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
 		if r == utf8.RuneError || r < 0x20 || r == 0x7f {
 			return -1
 		}
 		return r
 	}, s)
-	max := o.MaxLen
-	if max <= 0 {
-		max = abuseipdb.MaxCommentLen
-	}
-	return truncate(s, max)
 }
 
 // truncate cuts s to at most max bytes on a rune boundary, marking the cut.
@@ -196,22 +396,7 @@ func plural(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
 	}
-	return fmt.Sprintf("%d %ss", n, noun)
-}
-
-func timeRange(first, last time.Time) string {
-	const full = "2006-01-02 15:04:05"
-	first, last = first.UTC(), last.UTC()
-	switch {
-	case first.IsZero():
-		return ""
-	case last.Sub(first) < time.Second:
-		return "at " + first.Format(full) + " UTC"
-	case first.Format("2006-01-02") == last.Format("2006-01-02"):
-		return fmt.Sprintf("between %s and %s UTC", first.Format(full), last.Format("15:04:05"))
-	default:
-		return fmt.Sprintf("between %s and %s UTC", first.Format(full), last.Format(full))
-	}
+	return commas(n) + " " + noun + "s"
 }
 
 type orderedSet struct {

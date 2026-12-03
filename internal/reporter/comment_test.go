@@ -33,9 +33,10 @@ func TestBuildCommentCombined(t *testing.T) {
 		PortLabel: func(p int) string { return "2323/telnet" },
 	})
 	for _, want := range []string{
-		"SSH brute-force: 4 failed login attempts between 2026-12-03 14:02:11 and 14:06:23 UTC",
-		"non-existent usernames tried: admin, ubuntu.",
-		`Honeypot: unsolicited 1 connection to unused port 2323/telnet at 2026-12-03 14:02:41 UTC; sent on 2323/telnet: "root\r\nxc3511\r\n".`,
+		"Activity 2026-12-03 14:02:11 to 14:06:31 UTC (4m 20s): 6 events.",
+		"SSH brute-force: 4 failed logins in 4m 12s",
+		"2 non-existent usernames tried, most often: admin (x2), ubuntu.",
+		`Honeypot: 1 connection to unused port 2323/telnet; sent on 2323/telnet: "root\r\nxc3511\r\n".`,
 		"Banned by fail2ban (jail: sshd).",
 		"Automated report by abusebot.",
 	} {
@@ -54,8 +55,9 @@ func TestBuildCommentLoginAttemptFirst(t *testing.T) {
 		row("honeypot", "login_attempt", 12, func(r *store.EventRow) { r.Port = 2323; r.Detail = `root\r\nxc3511\r\n` }),
 	}
 	got := BuildComment(evs, CommentOptions{PortLabel: func(p int) string { return labels[p] }})
-	want := `Honeypot: unsolicited 4 connections to unused port 2222/ssh, 2323/telnet (x2), 5555/adb ` +
-		`between 2026-12-03 14:02:11 and 14:02:23 UTC; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; ` +
+	want := `Activity 2026-12-03 14:02:11 to 14:02:23 UTC (12s): 4 events. ` +
+		`Honeypot: 4 connections to 3 unused ports: 2222/ssh, 2323/telnet (x2), 5555/adb, ` +
+		`including 1 login attempt at a fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; ` +
 		`sent on 2222/ssh: "SSH-2.0-Go\r\n".`
 	if got != want {
 		t.Fatalf("comment:\n got %s\nwant %s", got, want)
@@ -94,9 +96,89 @@ func TestBuildCommentScansOnly(t *testing.T) {
 		row("ssh", "scan", 0, func(r *store.EventRow) { r.Detail = "no SSH identification string" }),
 	}
 	got := BuildComment(evs, CommentOptions{})
-	want := "SSH scanning: 2 connections without a valid handshake (no SSH identification string) at 2026-12-03 14:02:11 UTC."
+	want := "2 events at 2026-12-03 14:02:11 UTC. SSH scanning: 2 connections without a valid handshake (no SSH identification string)."
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A day-long brute force: the comment carries the span, activity per hour,
+// rates and the most-tried usernames, and fits in AbuseIPDB's limit.
+func TestBuildCommentLongCampaignStatistics(t *testing.T) {
+	e := NewEvidence(CommentOptions{Suffix: "Automated report by abusebot."})
+	names := []string{"admin", "root", "ubuntu", "test", "oracle", "git", "postgres", "user", "ftp", "pi", "guest"}
+	n := 0
+	start := base.Truncate(time.Hour) // 14:00 UTC
+	// Hours 0-18, skipping 4, 9 and 14: active in 16 of 19; hour 5 is the busiest.
+	for h := 0; h < 19; h++ {
+		if h%5 == 4 {
+			continue
+		}
+		per := 100
+		if h == 5 {
+			per = 900
+		}
+		for i := 0; i < per; i++ {
+			at := time.Duration(h)*time.Hour + time.Duration(i)*time.Hour/time.Duration(per)
+			u := names[n%len(names)]
+			if n%3 == 0 {
+				u = "admin" // the most tried
+			}
+			e.Add(store.EventRow{Source: "ssh", Kind: "invalid_user", Username: u, Time: start.Add(at)})
+			n++
+		}
+	}
+	for i := 0; i < 3; i++ {
+		e.Add(store.EventRow{Source: "fail2ban", Kind: "ban", Detail: []string{"sshd", "sshd", "recidive"}[i],
+			Time: start.Add(time.Duration(i+1) * 6 * time.Hour)})
+	}
+	got := e.Comment()
+	for _, want := range []string{
+		"Activity 2026-12-03 14:00 to 2026-12-04 08:59 UTC (18h 59m): 2,403 events, active in 16 of 19 hours, peak 900 in one hour.",
+		"SSH brute-force: 2,400 failed logins over 18h 59m (about 126 an hour)",
+		"11 non-existent usernames tried, most often: admin (x9",
+		"(+3 more)",
+		"Banned by fail2ban 3 times (jails: sshd, recidive).",
+		"Automated report by abusebot.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if len(got) > 1024 {
+		t.Errorf("comment is %d bytes", len(got))
+	}
+	if e.Count() != 2403 || !e.First().Equal(start) {
+		t.Errorf("count=%d first=%v", e.Count(), e.First())
+	}
+}
+
+func TestCommentKeepsSuffixWhenCut(t *testing.T) {
+	var evs []store.EventRow
+	for i := 0; i < 50; i++ {
+		evs = append(evs, row("honeypot", "probe", i, func(r *store.EventRow) {
+			r.Port = 1000 + i
+			r.Detail = strings.Repeat("A", 200)
+		}))
+	}
+	got := BuildComment(evs, CommentOptions{Suffix: "Automated report by abusebot.", MaxLen: 200,
+		PortLabel: func(p int) string { return strings.Repeat("p", 30) }})
+	if len(got) > 200 || !strings.HasSuffix(got, "… Automated report by abusebot.") {
+		t.Fatalf("%d bytes: %s", len(got), got)
+	}
+}
+
+func TestCommasAndDuration(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567"} {
+		if got := commas(n); got != want {
+			t.Errorf("commas(%d) = %s", n, got)
+		}
+	}
+	for d, want := range map[time.Duration]string{45 * time.Second: "45s", 252 * time.Second: "4m 12s",
+		19*time.Hour + 39*time.Minute: "19h 39m", 51 * time.Hour: "2d 3h"} {
+		if got := duration(d); got != want {
+			t.Errorf("duration(%s) = %s", d, got)
+		}
 	}
 }
 

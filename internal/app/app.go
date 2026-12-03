@@ -192,6 +192,7 @@ func (a *App) Run(ctx context.Context) error {
 			Health:    a.Health,
 			Reporter:  a.Reporter.Status,
 			Pipeline:  a.PipelineStats,
+			SendTime:  a.Reporter.SendTime,
 			Version:   a.Version,
 			StartedAt: a.Started,
 			Logger:    a.Log.With("component", "web"),

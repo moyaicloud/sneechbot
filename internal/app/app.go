@@ -241,9 +241,6 @@ func (a *App) logStartup() {
 	if c.Testing.AllowPrivateIPs {
 		a.Log.Warn("testing.allow_private_ips is on: private and reserved addresses are reported (dry run only)")
 	}
-	for _, w := range c.Warnings {
-		a.Log.Warn("config: " + w)
-	}
 }
 
 // replayLimit caps how many stored events of one source are replayed at

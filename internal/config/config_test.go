@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func write(t *testing.T, s string) string {
@@ -30,12 +29,8 @@ func TestLoadDefaultsDryRun(t *testing.T) {
 
 func TestExampleConfigIsValid(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "test-key")
-	c, err := Load("../../config.example.yml")
-	if err != nil {
+	if _, err := Load("../../config.example.yml"); err != nil {
 		t.Fatal(err)
-	}
-	if len(c.Warnings) != 0 {
-		t.Fatalf("example config has warnings: %v", c.Warnings)
 	}
 }
 
@@ -63,7 +58,7 @@ func TestValidationErrors(t *testing.T) {
 		"bad ignore":     "abuseipdb: {dry_run: true}\nignore: ['not-an-ip']",
 		"unknown field":  "abuseipdb: {dry_run: true, typo_field: 1}",
 		"dup honeypot":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}, {port: 2222}]}}",
-		"bad duration":   "abuseipdb: {dry_run: true, settle_delay: soon}",
+		"bad duration":   "abuseipdb: {dry_run: true, quiet_period: soon}",
 		"bad ssh mode":   "abuseipdb: {dry_run: true}\nsources: {ssh: {mode: syslog}}",
 		"zero threshold": "abuseipdb: {dry_run: true}\nsources: {ssh: {threshold: 0}}",
 		"web port text":  "abuseipdb: {dry_run: true}\nweb: {listen: '127.0.0.1:web'}",
@@ -121,17 +116,8 @@ func TestHoneypotDefaultsAndOldThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := c.Sources.Honeypot
-	if h.MinPorts != 2 || h.MinConnections != 3 || !h.ReportLoginAttempts || h.Window.D().Hours() != 24 || len(c.Warnings) != 0 {
-		t.Fatalf("honeypot defaults = %+v warnings=%v", h, c.Warnings)
-	}
-
-	// A config written for the old one-hit rule still loads, with a warning.
-	c, err = Load(write(t, "abuseipdb: {dry_run: true}\nsources: {honeypot: {threshold: 1, window: 1h}}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Warnings) != 1 || c.Sources.Honeypot.MinConnections != 3 {
-		t.Fatalf("warnings = %v", c.Warnings)
+	if h.MinPorts != 2 || h.MinConnections != 3 || !h.ReportLoginAttempts || h.Window.D().Hours() != 24 {
+		t.Fatalf("honeypot defaults = %+v", h)
 	}
 
 	// With a single decoy port, the port rule can be turned off.
@@ -172,17 +158,5 @@ func TestWebPortEnv(t *testing.T) {
 	t.Setenv("SNEECHBOT_WEB_LISTEN", "0.0.0.0:9090")
 	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil {
 		t.Fatal("public dashboard without a password was accepted")
-	}
-}
-
-func TestOldSettleDelayWarns(t *testing.T) {
-	t.Setenv("ABUSEIPDB_API_KEY", "")
-	c, err := Load(write(t, "abuseipdb: {dry_run: true, settle_delay: 2m}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "settle_delay") ||
-		c.AbuseIPDB.QuietPeriod.D() != 6*time.Hour || c.AbuseIPDB.MaxWait.D() != 24*time.Hour {
-		t.Fatalf("warnings=%v abuseipdb=%+v", c.Warnings, c.AbuseIPDB)
 	}
 }

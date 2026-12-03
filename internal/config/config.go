@@ -51,9 +51,6 @@ type Config struct {
 
 	// IgnorePrefixes is Ignore parsed during Validate.
 	IgnorePrefixes []netip.Prefix `yaml:"-"`
-	// Warnings lists settings that were accepted but deserve attention,
-	// such as keys that are no longer used. Filled by Validate.
-	Warnings []string `yaml:"-"`
 }
 
 // AbuseIPDB holds API and reporting settings.
@@ -71,10 +68,7 @@ type AbuseIPDB struct {
 	// PendingMaxAge: how long a report may stay unsent after MaxWait (for
 	// example while AbuseIPDB's daily limit pauses sending) before it is
 	// dropped.
-	PendingMaxAge Duration `yaml:"pending_max_age"`
-	// SettleDelay is no longer used (replaced by QuietPeriod and MaxWait).
-	// It is still accepted so older config files load; Validate warns.
-	SettleDelay      Duration `yaml:"settle_delay"`
+	PendingMaxAge    Duration `yaml:"pending_max_age"`
 	MaxReportsPerDay int      `yaml:"max_reports_per_day"`
 	Enrich           bool     `yaml:"enrich"`
 	EnrichTTL        Duration `yaml:"enrich_ttl"`
@@ -158,9 +152,6 @@ type Honeypot struct {
 	MaxConns            int            `yaml:"max_conns"`
 	ReadTimeout         Duration       `yaml:"read_timeout"`
 	MaxPayload          int            `yaml:"max_payload"`
-	// Threshold is no longer used (replaced by MinPorts and MinConnections).
-	// It is still accepted so older config files load; Validate warns.
-	Threshold int `yaml:"threshold"`
 }
 
 // HoneypotPort is one decoy port.
@@ -357,7 +348,6 @@ func ListenPort(listen string) int {
 func (c *Config) Validate() error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
-	c.Warnings = nil
 
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -371,11 +361,6 @@ func (c *Config) Validate() error {
 	}
 	if a.ReportCooldown.D() < 15*time.Minute {
 		add("abuseipdb.report_cooldown must be at least 15m (AbuseIPDB rejects repeat reports within 15 minutes)")
-	}
-	if a.SettleDelay != 0 {
-		c.Warnings = append(c.Warnings, fmt.Sprintf(
-			"abuseipdb.settle_delay (%s) is no longer used and is ignored: a report is now sent after "+
-				"quiet_period without activity, or after max_wait; remove the line", a.SettleDelay.D()))
 	}
 	if a.QuietPeriod.D() < 0 || a.QuietPeriod.D() > 24*time.Hour {
 		add("abuseipdb.quiet_period must be between 0s and 24h")
@@ -501,11 +486,6 @@ func (c *Config) Validate() error {
 				p.Categories = []int{14}
 			}
 			checkCats(add, fmt.Sprintf("sources.honeypot.ports[%d].categories", i), p.Categories)
-		}
-		if h.Threshold != 0 {
-			c.Warnings = append(c.Warnings, fmt.Sprintf(
-				"sources.honeypot.threshold (%d) is no longer used and is ignored: the honeypot now reports after "+
-					"min_ports different ports, min_connections connections or a login attempt; remove the line", h.Threshold))
 		}
 		if h.MinConnections < 2 {
 			add("sources.honeypot.min_connections must be at least 2 (one connection alone is not reported)")

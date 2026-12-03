@@ -237,19 +237,6 @@ Later hits from the same address go into the same report, which waits until the 
 
 Internet-wide research scanners (Censys, Shodan and similar) that probe several decoy ports are still reported as port scans, which is accurate. If you would rather not report them, add their ranges to `ignore`.
 
-> **Upgrading from an earlier version?** Older example configs had these lines, which are now ignored with a warning in the log and in `sneechbot verify`:
-> - `settle_delay: 2m` under `abuseipdb`: delete it. `quiet_period` and `max_wait` replace it.
-> - `threshold: 1` under `sources.honeypot`: delete it.
-> - `window: 1h` under `sources.honeypot`: set it to `24h`.
->
-> The bot used to be called **abusebot**. If you installed it under that name, these changed with the rename:
-> - environment variables: `ABUSEBOT_…` became `SNEECHBOT_…` (in `.env` or the systemd env file);
-> - paths: `/etc/abusebot` became `/etc/sneechbot`, and `/var/lib/abusebot` (the database) became `/var/lib/sneechbot`;
-> - names: the service, user, binary and Docker volume (`abusebot-data` became `sneechbot-data`);
-> - comments: a `comment_suffix` line in your config overrides the new signature, "Automatically reported by sneechbot.".
->
-> Move the files across to keep your history, or start fresh.
-
 ### Reaching the dashboard
 
 Keep the dashboard on `127.0.0.1` and either:

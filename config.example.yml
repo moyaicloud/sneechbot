@@ -24,7 +24,7 @@ abuseipdb:
   pending_max_age: 24h     # drop a report still unsent this long after max_wait (e.g. limits)
   max_reports_per_day: 950 # the bot's own cap, under the free tier's 1,000 reports/day.
                            # `sneechbot verify report` shows your account's real limit
-                           # (e.g. 3,000 with a verified webmaster account).
+                           # (AbuseIPDB lists 3,000 a day for webmaster accounts).
 
   enrich: true             # look reported IPs up (country, ISP, score) for the dashboard
   enrich_ttl: 24h          # re-check an IP at most once per TTL
@@ -128,8 +128,8 @@ sources:
     min_ports: 2             # it connected to this many different decoy ports (0 = off)
     min_connections: 3       # it connected this many times in total (at least 2)
     report_login_attempts: true  # it typed a username and password at a decoy
-                                 # with `prompts` (telnet above): reported at once,
-                                 # with 18 Brute-Force added to the port's categories
+                                 # with `prompts` (telnet above): counts on its own,
+                                 # and adds 18 Brute-Force to the port's categories
     window: 24h              # long enough to catch scanners that come back hours later
     max_conns: 64            # concurrent honeypot connections (extra ones are recorded and closed)
     read_timeout: 5s         # how long to listen for a payload

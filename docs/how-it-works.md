@@ -1,0 +1,115 @@
+# How it works
+
+This page explains what sneechbot does with what it sees: from a log line to a report on AbuseIPDB.
+
+**Contents**
+
+- [The pipeline](#the-pipeline)
+- [When an address is reported](#when-an-address-is-reported)
+- [What a report contains](#what-a-report-contains)
+- [Privacy safeguards](#privacy-safeguards)
+- [AbuseIPDB limits and errors](#abuseipdb-limits-and-errors)
+- [Reliability](#reliability)
+
+---
+
+## The pipeline
+
+```
+auth.log / journald ─┐
+fail2ban.log ────────┤
+ufw.log / kernel ────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
+honeypot ports ──────┘     │      (threshold within     (waits for (cooldown, daily budget,
+                           │       a window, per IP)    6 h quiet,  retries, 429 pauses)
+                           │                            max 24 h)
+                           ▼                                         │
+                        SQLite ◄─────────── lookups (/check) ◄───────┘
+                           │
+                           ▼
+                       dashboard
+```
+
+1. **Sources** turn log lines and honeypot connections into *events*, each with an address, a kind and details.
+2. Every event is **stored**. The **detector** counts events per address and per rule, within a time window.
+3. When an address crosses a threshold, a report is **queued**. It then **waits** while the address is active (see below).
+4. The **reporter** sends it to AbuseIPDB, respecting the cooldown and your daily limits. Afterwards the address is **looked up** on AbuseIPDB for the dashboard: country, network, score.
+
+## When an address is reported
+
+| Source | What counts | Threshold (defaults) | Categories |
+|---|---|---|---|
+| SSH | Failed logins, non-existent users, abandoned logins | 5 in 10 min | 18 Brute-Force, 22 SSH |
+| SSH | Scanners: no SSH handshake | 3 in 10 min | 14 Port Scan, 22 SSH |
+| fail2ban | Every `Ban` | 1 | per jail, e.g. `sshd` → 18, 22 |
+| Firewall | Blocked new connection attempts | 10 **different** ports in 24 h | 14 Port Scan |
+| Honeypot | Connections to decoy ports | 2 different ports, 3 connections, or a login attempt, in 24 h | 14 plus the port's own (22 SSH, 23 IoT); 18 for a login |
+
+A single connection to one decoy port, or repeated hits on one firewall port, are recorded but never reported on their own. [configuration.md](configuration.md#sources) has the details for each source.
+
+**Each report waits until the attack is over**, so it can describe all of it:
+- it's sent once the address has been **quiet for 6 hours** (`quiet_period`);
+- an address that keeps going is reported once it has been **active for 24 hours** (`max_wait`, from its first event).
+
+Everything the address does meanwhile, on any source, goes into that one report. Each address is reported at most once per cooldown (24 h).
+
+## What a report contains
+
+The comment is built from every event in the episode, plus the day before it began, but nothing an earlier report already covered. It includes:
+- **The span:** when the activity started and ended, the number of events, how many hours it was active in, and its busiest hour.
+- **SSH:** failed logins and their rate, and the number of non-existent usernames, with the most-tried ones and their counts.
+- **Scanners:** connections that never completed the SSH handshake, and how they failed.
+- **Firewall:** blocked attempts, the number of different ports and their range, protocols, and the most-tried ports with service names (`3389/rdp`).
+- **Honeypot:** the decoy ports hit, login attempts, and what the client sent.
+- **fail2ban:** bans and jails.
+
+It never exceeds AbuseIPDB's 1,024-character limit, and the closing signature is always kept. Example (one line, wrapped here):
+
+```
+Activity 2026-12-02 22:14 to 2026-12-03 13:52 UTC (15h 38m): 2,318 events, active in 11 of
+16 hours, peak 604 in one hour. SSH brute-force: 2,291 failed logins over 15h 37m (about 147
+an hour); 418 non-existent usernames tried, most often: admin (x212), user (x96), ubuntu
+(x81), test (x77), oracle (x54), postgres (x49), git (x40), ftpuser (x38) (+410 more). SSH
+scanning: 21 connections without a valid handshake (no SSH identification string). Honeypot:
+4 connections to 2 unused ports: 2222/ssh (x3), 2323/telnet, including 1 login attempt at a
+fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2222/ssh:
+"SSH-2.0-Go\r\n". Banned by fail2ban 2 times (jails: sshd, recidive). Automatically reported by sneechbot.
+```
+
+The report's timestamp on AbuseIPDB is the time the activity began, which is what AbuseIPDB asks for.
+
+The events are counted as they're read from the database, so even a day of brute force with hundreds of thousands of attempts uses little memory.
+
+## Privacy safeguards
+
+- **Nothing raw:** reports never include raw log lines or the names of **real** accounts. Only usernames that don't exist on your server are listed, and `include_usernames: none` turns even that off.
+- **Your names are redacted:** the server's hostname and network addresses, plus anything under `abuseipdb.redact`, are replaced with `[redacted]`. That includes text the attacker sent, such as honeypot payloads.
+- **Unreportable addresses are skipped:** private, loopback, link-local, CGNAT and documentation addresses are never reported, and nor is anything under `ignore`.
+- **Usernames can't frame an innocent address.** They're chosen by the attacker, so the SSH parser always takes the IP from the part of the line sshd writes itself. A username crafted to contain an address can't get that address reported.
+- **The dashboard is private by default:** it's read-only and listens only on `127.0.0.1`. It refuses a public address without a password, and warns when it's reached through Cloudflare with no login in front.
+
+## AbuseIPDB limits and errors
+
+**Before every report,** sneechbot checks two counts and sends nothing if either is used up:
+- **its own daily budget** (`max_reports_per_day`), counted in the database, so restarts don't reset it;
+- **your account's remaining quota,** which AbuseIPDB sends with every response. This also covers other tools that use the same key.
+
+Lookups are checked the same way. Both daily counts reset at 00:00 UTC, like AbuseIPDB's.
+
+**How AbuseIPDB's answers are handled:**
+
+| AbuseIPDB's answer | What sneechbot does |
+|---|---|
+| Daily limit reached (`429`) | Pauses sending until AbuseIPDB's reset time. Queued reports are kept. |
+| "You can only report the same IP address once in 15 minutes" (`429`) | Records the report as *skipped*. |
+| Server error (`5xx`) or network error | Retries with backoff, up to 5 times. |
+| Key rejected (`401`/`403`) | Pauses for an hour and shows a banner on the dashboard. |
+
+`sneechbot verify report` tests the report path without publishing anything. It reports `127.0.0.2`, which AbuseIPDB provides for testing and which answers with the simulated 15-minute limit.
+
+## Reliability
+
+- **Log files** are followed like `tail -F`: they survive rotation and truncation. The position is remembered across restarts, so no line is skipped or read twice.
+- **Restarts** don't reset counts: the honeypot's and firewall's 24-hour counts are rebuilt from the database at startup. Addresses already reported stay in their cooldown.
+- **Bursts:** log sources slow down rather than drop events. The honeypot handles at most 64 connections at once, and records and closes the rest.
+- **Memory:** about 20–40 MB in normal use. The detector tracks up to 100,000 addresses at once. If that fills up, addresses seen only once, more than an hour ago, are forgotten first.
+- **Storage** is a single SQLite file. Events are kept 90 days (firewall events 14), and reports 365.

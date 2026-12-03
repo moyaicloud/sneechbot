@@ -106,13 +106,48 @@ Notes:
 
 ### Option B: systemd (no Docker)
 
-Build the binary, either with Go 1.26+:
+Build the binary, either with Go 1.26 or newer:
 
 ```bash
 make build
 ```
 
-or without installing Go, using Docker only to compile:
+Run it as your normal user, not with `sudo`. `sudo` does not see `/usr/local/go/bin`; only `sudo make install` below needs root.
+
+<details>
+<summary><b>Installing Go</b>, if <code>go version</code> prints nothing or a version older than 1.26</summary>
+
+Distribution packages are usually too old (Ubuntu 24.04 ships 1.22), so install the official release from go.dev. These commands pick the newest version and your machine's architecture (amd64 or arm64):
+
+```bash
+GOVER=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)
+```
+
+```bash
+ARCH=$(dpkg --print-architecture)
+```
+
+```bash
+curl -fsSLO "https://go.dev/dl/${GOVER}.linux-${ARCH}.tar.gz"
+```
+
+```bash
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf "${GOVER}.linux-${ARCH}.tar.gz"
+```
+
+Then add Go to your `PATH` and check it:
+
+```bash
+echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile && . ~/.profile
+```
+
+```bash
+go version
+```
+
+</details>
+
+Or build without installing Go, using Docker only to compile:
 
 ```bash
 make binary-via-docker

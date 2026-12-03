@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -14,7 +15,9 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/tail"
 )
 
-// ufwBlock is the prefix UFW gives the kernel log line of a blocked packet:
+// "[UFW BLOCK]" is the prefix UFW gives the kernel log line of a blocked
+// packet (other iptables LOG rules and nftables `log prefix` write the same
+// fields after their own prefix, configured in log_prefixes):
 //
 //	[UFW BLOCK] IN=eth0 OUT= MAC=... SRC=85.217.140.8 DST=203.0.113.5 LEN=52 ...
 //	  PROTO=TCP SPT=41368 DPT=24521 WINDOW=65535 RES=0x00 SYN URGP=0
@@ -22,7 +25,6 @@ import (
 // It appears in /var/log/ufw.log, kern.log, dmesg and the kernel journal,
 // each with its own prefix in front. Every field is written by the kernel,
 // so unlike sshd lines nothing in it is chosen by the sender.
-const ufwBlock = "[UFW BLOCK]"
 
 // udpReplyPorts are high source ports of UDP replies that can arrive after
 // the firewall has forgotten the request: SSDP, STUN, IPsec NAT-T, mDNS and
@@ -36,13 +38,13 @@ var udpReplyPorts = []int{1900, 3478, 3479, 4500, 5353, 19302}
 // firewall no longer tracks (ACK, RST, FIN) are ignored: they are not
 // attacks.
 func ParseUFWLine(line string, cfg *config.UFW) (event.Event, bool) {
-	i := strings.Index(line, ufwBlock)
-	if i < 0 {
+	rest, ok := afterPrefix(line, cfg.LogPrefixes)
+	if !ok {
 		return event.Event{}, false
 	}
 	kv := map[string]string{}
 	flags := map[string]bool{}
-	for _, f := range strings.Fields(line[i+len(ufwBlock):]) {
+	for _, f := range strings.Fields(rest) {
 		if k, v, ok := strings.Cut(f, "="); ok {
 			kv[k] = v
 		} else {
@@ -90,6 +92,17 @@ func ParseUFWLine(line string, cfg *config.UFW) (event.Event, bool) {
 	}, true
 }
 
+// afterPrefix returns the part of line after the first of prefixes it
+// contains.
+func afterPrefix(line string, prefixes []string) (string, bool) {
+	for _, p := range prefixes {
+		if i := strings.Index(line, p); i >= 0 {
+			return line[i+len(p):], true
+		}
+	}
+	return "", false
+}
+
 // UFW follows UFW's log of blocked packets.
 type UFW struct {
 	Cfg     *config.UFW
@@ -98,6 +111,9 @@ type UFW struct {
 	Offsets tail.OffsetStore
 	Logger  *slog.Logger
 	Now     func() time.Time
+	// DecoyPorts are the honeypot's ports. A logged block on one means the
+	// firewall hides the honeypot; that port's health then says so.
+	DecoyPorts map[int]bool
 
 	recent    map[ufwKey]time.Time
 	lastSweep time.Time
@@ -125,6 +141,10 @@ func (u *UFW) Run(ctx context.Context) error {
 			return
 		}
 		ev.Time = u.Now()
+		if u.DecoyPorts[ev.Port] {
+			u.Health.Set(PortHealthName(ev.Port), false, fmt.Sprintf(
+				"the firewall blocks this port, so the honeypot never sees connections: sudo ufw allow %d/tcp", ev.Port))
+		}
 		if u.retransmit(ev) {
 			return
 		}

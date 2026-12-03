@@ -20,6 +20,9 @@ import (
 	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
 	"github.com/moyaicloud/abusedbip-bot/internal/app"
 	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
+	"github.com/moyaicloud/abusedbip-bot/internal/store"
 )
 
 var version = "dev"
@@ -32,6 +35,9 @@ Usage:
 Commands:
   run           start the bot (default)
   verify        check the config and that the API key works (uses 1 lookup)
+  verify report also send a test report for 127.0.0.2, AbuseIPDB's test
+                address: it answers with a simulated rate limit and
+                publishes nothing (uses 1 report)
   check IP      look an address up on AbuseIPDB (uses 1 lookup)
   healthcheck   exit 0 if the dashboard answers /healthz (for Docker)
   version       print the version
@@ -61,7 +67,14 @@ func main() {
 	case "run":
 		err = run(*cfgPath)
 	case "verify":
-		err = verify(*cfgPath)
+		switch {
+		case fs.NArg() == 1:
+			err = verify(*cfgPath, false)
+		case fs.NArg() == 2 && fs.Arg(1) == "report":
+			err = verify(*cfgPath, true)
+		default:
+			err = errors.New("usage: abusebot verify [report]")
+		}
 	case "check":
 		if fs.NArg() != 2 {
 			err = errors.New("usage: abusebot check IP")
@@ -109,6 +122,16 @@ func run(cfgPath string) error {
 }
 
 // loadForAPI loads the config but only insists on what API commands need.
+func allowListed(b *bool) string {
+	switch {
+	case b == nil:
+		return "unknown (AbuseIPDB did not check)"
+	case *b:
+		return "yes (AbuseIPDB treats it as trusted)"
+	}
+	return "no"
+}
+
 func loadForAPI(cfgPath string) (*config.Config, *abuseipdb.Client, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -120,7 +143,7 @@ func loadForAPI(cfgPath string) (*config.Config, *abuseipdb.Client, error) {
 	return cfg, abuseipdb.New(cfg.AbuseIPDB.APIKey, cfg.AbuseIPDB.BaseURL), nil
 }
 
-func verify(cfgPath string) error {
+func verify(cfgPath string, testReport bool) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
@@ -150,7 +173,48 @@ func verify(cfgPath string) error {
 	if quota.Limit > 0 {
 		fmt.Printf("quota:  %d of %d lookups left today\n", quota.Remaining, quota.Limit)
 	}
-	return nil
+	if !testReport {
+		return nil
+	}
+	return verifyReport(ctx, c)
+}
+
+// reportTestIP is the address AbuseIPDB documents for testing: "Reporting
+// 127.0.0.2 will simulate a short term rate limit." It is the only address
+// verify ever reports, so the test cannot publish anything.
+const reportTestIP = "127.0.0.2"
+
+// verifyReport sends one report for AbuseIPDB's test address and checks that
+// the key may report and that the bot reads the answer as a duplicate.
+func verifyReport(ctx context.Context, c *abuseipdb.Client) error {
+	now := time.Now().UTC()
+	sample := []store.EventRow{
+		{Time: now.Add(-3 * time.Minute), Source: event.SourceSSH, Kind: event.KindInvalidUser, Username: "admin"},
+		{Time: now.Add(-2 * time.Minute), Source: event.SourceSSH, Kind: event.KindInvalidUser, Username: "test"},
+		{Time: now.Add(-time.Minute), Source: event.SourceSSH, Kind: event.KindAuthFail},
+	}
+	comment := reporter.BuildComment(sample, reporter.CommentOptions{Suffix: "abusebot verify: test report for AbuseIPDB's test address."})
+	_, err := c.Report(ctx, reportTestIP, []int{18, 22}, comment, sample[0].Time)
+	switch {
+	case err == nil:
+		fmt.Println("report: AbuseIPDB accepted the test report for " + reportTestIP + " instead of simulating a rate limit.")
+		fmt.Println("        The key can report; " + reportTestIP + " is a loopback address, so nothing public is affected.")
+		return nil
+	case abuseipdb.IsDuplicate(err):
+		fmt.Println("report: OK, the key can report. AbuseIPDB's test address " + reportTestIP +
+			" answered with its simulated rate limit, so nothing was published.")
+		var ae *abuseipdb.APIError
+		if errors.As(err, &ae) {
+			fmt.Printf("        AbuseIPDB said: %q\n", ae.Detail)
+		}
+		return nil
+	case abuseipdb.IsAuth(err):
+		return fmt.Errorf("report: this key cannot report: %w", err)
+	case abuseipdb.IsRateLimited(err):
+		return fmt.Errorf("report: AbuseIPDB answered with a rate limit the bot does not recognise as a repeat report, "+
+			"so it would pause all reporting; please report this: %w", err)
+	}
+	return fmt.Errorf("report: %w", err)
 }
 
 func check(cfgPath, ip string) error {
@@ -183,6 +247,7 @@ func check(cfgPath, ip string) error {
 		{"Domain", r.Domain},
 		{"Hostnames", strings.Join(r.Hostnames, ", ")},
 		{"Tor", tor},
+		{"Allow-listed", allowListed(r.IsWhitelisted)},
 	}
 	for _, row := range rows {
 		fmt.Printf("%-14s %s\n", row[0]+":", row[1])

@@ -72,6 +72,8 @@ func TestErrors(t *testing.T) {
 		headers                   map[string]string
 		dup, limited, auth, retry bool
 	}{
+		// Wording seen live from AbuseIPDB's test address 127.0.0.2.
+		{"duplicate (live wording)", 429, `{"errors":[{"detail":"You can only report the same IP address once in 15 minutes.","status":429}]}`, nil, true, false, false, false},
 		{"duplicate", 429, `{"errors":[{"detail":"You can only report the same IP address (` + "`1.2.3.4`" + `) once in 15 minutes.","status":429,"source":{"parameter":"ip"}}]}`, nil, true, false, false, false},
 		{"daily limit", 429, `{"errors":[{"detail":"Daily rate limit of 1000 requests exceeded for this endpoint. See headers for additional details.","status":429}]}`,
 			map[string]string{"X-RateLimit-Reset": strconv.FormatInt(reset, 10), "Retry-After": "10800", "X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "1000"}, false, true, false, false},

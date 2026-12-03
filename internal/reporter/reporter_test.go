@@ -261,8 +261,8 @@ func TestWaitsForQuiet(t *testing.T) {
 	if err := r.ProcessDue(ctx); err != nil || len(api.reports) != 1 {
 		t.Fatalf("not sent after an hour of quiet: %v %v", err, api.reports)
 	}
-	if !api.times[0].Equal(lastAttack) {
-		t.Errorf("timestamp = %v, want the last activity %v", api.times[0], lastAttack)
+	if !api.times[0].Equal(start) {
+		t.Errorf("timestamp = %v, want the start of the activity %v", api.times[0], start)
 	}
 	reps, _ = st.ReportsForIP(ctx, attacker)
 	if reps[0].EventCount != 19 || !reps[0].FirstSeen.Equal(start) || !reps[0].LastSeen.Equal(lastAttack) {

@@ -41,7 +41,7 @@ fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2
 "SSH-2.0-Go\r\n". Banned by fail2ban 2 times (jails: sshd, recidive). Automated report by abusebot.
 ```
 
-The report's timestamp on AbuseIPDB is the address's last activity.
+The report's timestamp on AbuseIPDB is the time the activity began, as AbuseIPDB asks.
 
 ### Privacy safeguards
 
@@ -141,6 +141,12 @@ The unit runs as the unprivileged `abusebot` user with a hardened sandbox, 256 M
 
 ```bash
 abusebot -config /etc/abusebot/config.yml verify
+```
+
+`verify report` also checks that the key may report. It sends one report for 127.0.0.2, the address AbuseIPDB provides for testing. AbuseIPDB answers with a simulated "once in 15 minutes" limit, so nothing is published; the bot checks that it reads that answer correctly. This uses one report.
+
+```bash
+abusebot -config /etc/abusebot/config.yml verify report
 ```
 
 `check` looks up any address (uses one lookup):

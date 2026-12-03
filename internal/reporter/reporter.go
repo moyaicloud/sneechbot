@@ -291,9 +291,9 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		return true, err
 	}
 
-	// The timestamp is the latest activity, so the report shows when the
-	// address was last seen attacking; the comment gives the full span.
-	res, apiErr := r.API.Report(ctx, rep.IP, rep.Categories, comment, last)
+	// AbuseIPDB defines the timestamp as "the datetime of the attack or
+	// earliest observance of attack"; the comment gives the full span.
+	res, apiErr := r.API.Report(ctx, rep.IP, rep.Categories, comment, first)
 	var ae *abuseipdb.APIError
 	switch {
 	case apiErr == nil:

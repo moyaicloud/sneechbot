@@ -45,6 +45,7 @@ func BuildComment(evs []store.EventRow, o CommentOptions) string {
 		hpFirst, hpLast       time.Time
 		hpPorts               = map[int]int{}
 		hpPayload             = map[int]string{}
+		hpLogin               = map[int]bool{}
 		bans                  int
 	)
 	span := func(first, last *time.Time, t time.Time) {
@@ -77,8 +78,12 @@ func BuildComment(evs []store.EventRow, o CommentOptions) string {
 			hpCount++
 			span(&hpFirst, &hpLast, e.Time)
 			hpPorts[e.Port]++
-			if _, ok := hpPayload[e.Port]; !ok && e.Detail != "" && !strings.HasPrefix(e.Detail, "connection dropped") {
+			// Keep one payload per port, preferring a login attempt.
+			login := e.Kind == event.KindLogin
+			if _, ok := hpPayload[e.Port]; (!ok || login && !hpLogin[e.Port]) &&
+				e.Detail != "" && !strings.HasPrefix(e.Detail, "connection dropped") {
 				hpPayload[e.Port] = red(e.Detail)
+				hpLogin[e.Port] = login
 			}
 		}
 	}
@@ -110,12 +115,19 @@ func BuildComment(evs []store.EventRow, o CommentOptions) string {
 		}
 		s := fmt.Sprintf("Honeypot: unsolicited %s to unused port %s %s",
 			plural(hpCount, "connection"), strings.Join(labels, ", "), timeRange(hpFirst, hpLast))
+		// Show up to two payloads, login attempts first.
 		shown := 0
-		for _, p := range ports {
-			if pl, ok := hpPayload[p]; ok && shown < 2 {
-				// Already escaped by sources.SanitizeText; %q would double it.
-				s += fmt.Sprintf("; sent on %s: \"%s\"", o.PortLabel(p), cut(pl, 80))
-				shown++
+		for _, wantLogin := range []bool{true, false} {
+			for _, p := range ports {
+				if pl, ok := hpPayload[p]; ok && hpLogin[p] == wantLogin && shown < 2 {
+					verb := "sent on"
+					if wantLogin {
+						verb = "login attempt on"
+					}
+					// Already escaped by sources.SanitizeText; %q would double it.
+					s += fmt.Sprintf("; %s %s: \"%s\"", verb, o.PortLabel(p), cut(pl, 80))
+					shown++
+				}
 			}
 		}
 		parts = append(parts, s+".")

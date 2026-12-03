@@ -1,8 +1,17 @@
 package app
 
 import (
+	"context"
+	"io"
+	"log/slog"
 	"net/netip"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/store"
 )
 
 func TestOwnAddrsSkipsLoopbackAndLinkLocal(t *testing.T) {
@@ -14,5 +23,90 @@ func TestOwnAddrsSkipsLoopbackAndLinkLocal(t *testing.T) {
 		if ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 			t.Errorf("OwnAddrs returned %s", s)
 		}
+	}
+}
+
+func newTestApp(t *testing.T) *App {
+	t.Helper()
+	cfg := config.Default()
+	cfg.AbuseIPDB.DryRun = true
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "t.db")
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a
+}
+
+func pendingIPs(t *testing.T, a *App) map[string][]int {
+	t.Helper()
+	due, err := a.Store.DuePending(context.Background(), time.Now().Add(time.Hour), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]int{}
+	for _, r := range due {
+		out[r.IP] = r.Categories
+	}
+	return out
+}
+
+func TestReplayHoneypotSurvivesRestart(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	hit := func(ip string, ago time.Duration, port int, kind string) event.Event {
+		return event.Event{Time: now.Add(-ago), IP: netip.MustParseAddr(ip), Source: event.SourceHoneypot,
+			Kind: kind, Rule: event.RuleHoneypot, Port: port}
+	}
+	evs := []event.Event{
+		hit("45.135.232.10", 5*time.Hour, 2222, event.KindConnect), // A: two ports
+		hit("45.135.232.10", 3*time.Hour, 5555, event.KindProbe),
+		hit("45.135.232.11", 2*time.Hour, 2222, event.KindConnect),  // B: one hit
+		hit("45.135.232.12", 30*time.Hour, 2222, event.KindConnect), // C: outside the window
+		hit("45.135.232.13", 4*time.Hour, 2222, event.KindConnect),  // D: two ports, already reported
+		hit("45.135.232.13", 4*time.Hour, 2323, event.KindConnect),
+		hit("45.135.232.14", time.Hour, 9999, event.KindConnect), // E: port no longer a decoy
+		hit("45.135.232.14", time.Hour, 2222, event.KindConnect),
+	}
+	if err := a.Store.InsertEvents(ctx, evs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Store.UpsertPending(ctx, "45.135.232.13", []int{14, 22, 23}, "honeypot", now, now); err != nil {
+		t.Fatal(err)
+	}
+	for ip := range pendingIPs(t, a) {
+		due, _ := a.Store.DuePending(ctx, now.Add(time.Hour), 10)
+		for _, r := range due {
+			if r.IP == ip {
+				_ = a.Store.FinishReport(ctx, r.ID, store.Finish{Status: store.StatusDryRun, SentAt: now.Add(-time.Hour)})
+			}
+		}
+	}
+
+	if err := a.ReplayHoneypot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := pendingIPs(t, a)
+	if len(got) != 1 || got["45.135.232.10"] == nil {
+		t.Fatalf("pending after replay = %v, want only 45.135.232.10", got)
+	}
+	if cats := got["45.135.232.10"]; len(cats) != 3 { // 14, 22, 23 from ports 2222 and 5555
+		t.Fatalf("categories = %v", cats)
+	}
+
+	// B's one hit before the restart still counts: a second port now fires.
+	a.HandleBatch(ctx, []event.Event{hit("45.135.232.11", 0, 2323, event.KindConnect)})
+	if _, ok := pendingIPs(t, a)["45.135.232.11"]; !ok {
+		t.Fatal("B was not reported after its second port")
+	}
+	// C's old hit is outside the window, so one new hit is not enough.
+	a.HandleBatch(ctx, []event.Event{hit("45.135.232.12", 0, 2323, event.KindConnect)})
+	if _, ok := pendingIPs(t, a)["45.135.232.12"]; ok {
+		t.Fatal("C was reported on a single hit in the window")
 	}
 }

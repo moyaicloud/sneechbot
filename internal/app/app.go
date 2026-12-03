@@ -63,7 +63,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		event.RuleSSHAuth:  {Threshold: src.SSH.Threshold, Window: src.SSH.Window.D()},
 		event.RuleSSHScan:  {Threshold: src.SSH.ScanThreshold, Window: src.SSH.Window.D()},
 		event.RuleFail2ban: {Threshold: 1, Window: time.Hour},
-		event.RuleHoneypot: {Threshold: src.Honeypot.Threshold, Window: src.Honeypot.Window.D()},
+		event.RuleHoneypot: HoneypotRule(&src.Honeypot),
 	}, cfg.IgnorePrefixes, cfg.Testing.AllowPrivateIPs)
 
 	var api reporter.API
@@ -98,6 +98,17 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 	}
 	a.Reporter.Init()
 	return a, nil
+}
+
+// HoneypotRule turns the honeypot settings into a detector rule: within the
+// window, min_connections connections, min_ports different ports, or a
+// login attempt. A single connection to one port never fires it.
+func HoneypotRule(h *config.Honeypot) detect.Rule {
+	r := detect.Rule{Threshold: h.MinConnections, Window: h.Window.D(), MinPorts: h.MinPorts}
+	if h.ReportLoginAttempts {
+		r.InstantKinds = []string{event.KindLogin}
+	}
+	return r
 }
 
 // OwnAddrs lists this machine's interface addresses (not loopback or
@@ -142,6 +153,13 @@ func (a *App) Run(ctx context.Context) error {
 
 	now := func() time.Time { return a.Now() }
 	src := a.Cfg.Sources
+	// Before any source or the pipeline runs: the detector is not safe for
+	// concurrent use.
+	if src.Honeypot.Enabled {
+		if err := a.ReplayHoneypot(ctx); err != nil && ctx.Err() == nil {
+			a.Log.Error("restore honeypot state", "err", err)
+		}
+	}
 	if src.SSH.Enabled {
 		a.Health.Set(event.SourceSSH, false, "starting")
 		s := &sources.SSH{Cfg: &src.SSH, Out: a.Events, Health: a.Health, Offsets: a.Store,
@@ -215,6 +233,55 @@ func (a *App) logStartup() {
 	if c.Testing.AllowPrivateIPs {
 		a.Log.Warn("testing.allow_private_ips is on: private and reserved addresses are reported (dry run only)")
 	}
+	for _, w := range c.Warnings {
+		a.Log.Warn("config: " + w)
+	}
+}
+
+// replayLimit caps how many stored honeypot events are replayed at startup.
+const replayLimit = 100_000
+
+// ReplayHoneypot feeds the honeypot events of the last window back into the
+// detector, so a restart does not reset its counts: an address that hit one
+// port before the restart and another after is still reported. Addresses
+// already reported stay in cooldown (Reporter.Trigger checks), so nothing is
+// reported twice.
+func (a *App) ReplayHoneypot(ctx context.Context) error {
+	h := &a.Cfg.Sources.Honeypot
+	rows, err := a.Store.EventsBySource(ctx, event.SourceHoneypot, a.Now().Add(-h.Window.D()), replayLimit)
+	if err != nil {
+		return err
+	}
+	ips := map[string]bool{}
+	queued := 0
+	for _, r := range rows {
+		ip, err := netip.ParseAddr(r.IP)
+		if err != nil || a.Detector.IsIgnored(ip) {
+			continue
+		}
+		p, ok := sources.HoneypotPortConfig(r.Port, h.Ports)
+		if !ok {
+			continue // the port is no longer a decoy
+		}
+		ips[r.IP] = true
+		ev := event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleHoneypot,
+			Port: r.Port, Detail: r.Detail, Categories: sources.HoneypotCategories(p, r.Kind)}
+		if t := a.Detector.Observe(ev); t != nil {
+			if err := a.Reporter.Trigger(ctx, t); err != nil {
+				return err
+			}
+			queued++
+		}
+	}
+	a.tracked.Store(int64(a.Detector.Tracked()))
+	if len(rows) > 0 {
+		a.Log.Info("restored honeypot state", "events", len(rows), "addresses", len(ips),
+			"window", h.Window.D().String(), "over_threshold", queued)
+	}
+	if len(rows) == replayLimit {
+		a.Log.Warn("honeypot replay hit its limit; only the newest events were restored", "limit", replayLimit)
+	}
+	return nil
 }
 
 func boolInt(b bool) int {

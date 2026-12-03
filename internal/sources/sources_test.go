@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -215,8 +216,11 @@ func TestHoneypot(t *testing.T) {
 
 	select {
 	case ev := <-out:
-		if ev.Port != port || ev.Kind != event.KindConnect || ev.IP.String() != "127.0.0.1" {
+		if ev.Port != port || ev.Kind != event.KindLogin || ev.IP.String() != "127.0.0.1" {
 			t.Fatalf("bad event %+v", ev)
+		}
+		if fmt.Sprint(ev.Categories) != "[14 18 23]" {
+			t.Fatalf("categories = %v, want Brute-Force added", ev.Categories)
 		}
 		if ev.Detail != `root\r\nxc3511\r\n` {
 			t.Fatalf("payload = %q", ev.Detail)
@@ -253,4 +257,49 @@ func TestHoneypotPortInUse(t *testing.T) {
 		}
 	}
 	t.Fatalf("busy port not reported as unhealthy: %+v", health.Snapshot())
+}
+
+func TestClassifyPayload(t *testing.T) {
+	telnet := config.HoneypotPort{Port: 2323, Prompts: []string{"Password: "}, Categories: []int{14, 23}}
+	adb := config.HoneypotPort{Port: 5555, Categories: []int{14, 23}}
+	for _, tc := range []struct {
+		name    string
+		port    config.HoneypotPort
+		payload string
+		want    string
+	}{
+		{"nothing sent", telnet, "", event.KindConnect},
+		{"username and password", telnet, "root\r\nxc3511\r\n", event.KindLogin},
+		{"blank password", telnet, "admin\r\n\r\n", event.KindLogin},
+		{"bare newlines", telnet, "root\nvizxv\n", event.KindLogin},
+		{"NUL after CR", telnet, "root\r\x00admin\r\x00", event.KindLogin},
+		{"after telnet negotiation", telnet, "\xff\xfd\x01\xff\xfb\x1f\xff\xfa\x1f\x00\x50\x00\x18\xff\xf0root\r\n1234\r\n", event.KindLogin},
+		{"negotiation only", telnet, "\xff\xfd\x01\xff\xfb\x03", event.KindProbe},
+		{"username only, then gone", telnet, "root\r\n", event.KindProbe},
+		{"no newline", telnet, "root", event.KindProbe},
+		{"empty lines", telnet, "\r\n\r\n\r\n", event.KindProbe},
+		{"HTTP request", telnet, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", event.KindProbe},
+		{"SSH client", telnet, "SSH-2.0-Go\r\nxx\r\n", event.KindProbe},
+		{"Redis command", telnet, "*1\r\n$4\r\nPING\r\n", event.KindProbe},
+		{"TLS hello", telnet, "\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03\r\n\r\n", event.KindProbe},
+		{"login text on a port without prompts", adb, "root\r\nxc3511\r\n", event.KindProbe},
+		{"data on a port without prompts", adb, "CNXN\x00\x00\x00\x01", event.KindProbe},
+	} {
+		if got := ClassifyPayload(tc.port, []byte(tc.payload)); got != tc.want {
+			t.Errorf("%s: ClassifyPayload(%q) = %s, want %s", tc.name, tc.payload, got, tc.want)
+		}
+	}
+}
+
+func TestHoneypotCategories(t *testing.T) {
+	p := config.HoneypotPort{Port: 2323, Categories: []int{14, 23}}
+	if got := fmt.Sprint(HoneypotCategories(p, event.KindLogin)); got != "[14 18 23]" {
+		t.Errorf("login categories = %s", got)
+	}
+	if got := fmt.Sprint(HoneypotCategories(p, event.KindProbe)); got != "[14 23]" {
+		t.Errorf("probe categories = %s", got)
+	}
+	if fmt.Sprint(p.Categories) != "[14 23]" {
+		t.Errorf("port config modified: %v", p.Categories)
+	}
 }

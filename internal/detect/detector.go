@@ -2,17 +2,25 @@
 package detect
 
 import (
+	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
 	"github.com/moyaicloud/abusedbip-bot/internal/event"
 )
 
-// Rule is a counting rule: Threshold events within Window trigger a report.
+// Rule decides when events from one address trigger a report. Within
+// Window, the first of these fires it:
+//   - Threshold events;
+//   - events on MinPorts different ports (when MinPorts > 0);
+//   - one event whose Kind is listed in InstantKinds.
 type Rule struct {
-	Threshold int
-	Window    time.Duration
+	Threshold    int
+	Window       time.Duration
+	MinPorts     int
+	InstantKinds []string
 }
 
 // Trigger asks the reporter to report an address.
@@ -23,6 +31,8 @@ type Trigger struct {
 	Categories []int
 	Count      int
 	Time       time.Time
+	// Reason says what fired the rule, e.g. "3 events" or "2 ports".
+	Reason string
 }
 
 type key struct {
@@ -34,6 +44,7 @@ type window struct {
 	start time.Time
 	last  time.Time
 	count int
+	ports []int // distinct ports, at most the rule's MinPorts
 	cats  []int
 	fired bool
 }
@@ -130,6 +141,9 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 	}
 	w.count++
 	w.last = ev.Time
+	if r.MinPorts > 0 && ev.Port > 0 && len(w.ports) < r.MinPorts && !slices.Contains(w.ports, ev.Port) {
+		w.ports = append(w.ports, ev.Port)
+	}
 	before := len(w.cats)
 	w.cats = abuseipdb.MergeCategories(w.cats, ev.Categories)
 	// After firing, only re-trigger when the event adds categories, so the
@@ -137,8 +151,18 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 	if w.fired && len(w.cats) == before {
 		return nil
 	}
-	if !w.fired && w.count < r.Threshold {
-		return nil
+	reason := "new categories"
+	if !w.fired {
+		switch {
+		case slices.Contains(r.InstantKinds, ev.Kind):
+			reason = ev.Kind
+		case r.MinPorts > 0 && len(w.ports) >= r.MinPorts:
+			reason = fmt.Sprintf("%d ports", len(w.ports))
+		case w.count >= r.Threshold:
+			reason = fmt.Sprintf("%d events", w.count)
+		default:
+			return nil
+		}
 	}
 	w.fired = true
 	return &Trigger{
@@ -148,6 +172,7 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 		Categories: w.cats,
 		Count:      w.count,
 		Time:       ev.Time,
+		Reason:     reason,
 	}
 }
 

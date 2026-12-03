@@ -19,11 +19,13 @@ const (
 
 // Event kinds.
 const (
-	KindAuthFail    = "auth_fail"    // failed login for an existing (or unknown) account
-	KindInvalidUser = "invalid_user" // login attempt for an account that does not exist
-	KindScan        = "scan"         // connection that never completed a protocol handshake
-	KindBan         = "ban"          // fail2ban banned the address
-	KindConnect     = "connect"      // connection to a honeypot port
+	KindAuthFail    = "auth_fail"     // failed login for an existing (or unknown) account
+	KindInvalidUser = "invalid_user"  // login attempt for an account that does not exist
+	KindScan        = "scan"          // connection that never completed a protocol handshake
+	KindBan         = "ban"           // fail2ban banned the address
+	KindConnect     = "connect"       // honeypot connection that sent nothing
+	KindProbe       = "probe"         // honeypot connection that sent data
+	KindLogin       = "login_attempt" // credentials typed at a honeypot login prompt
 )
 
 // Rules group events for threshold counting in the detector.

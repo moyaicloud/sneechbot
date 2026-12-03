@@ -71,6 +71,8 @@ sources:
     listen: ""               # bind address; "" = all interfaces
     # Categories should only claim what a bare connection proves: a port
     # scan, plus the protocol (22 SSH) or device class (23 IoT) it targets.
+    # A port with `prompts` is a login decoy: it answers each line with the
+    # next prompt, so bots type a username and password into it.
     # Pick ports no real service uses. Ports below 1024 (23, 3389 ...) need
     # CAP_NET_BIND_SERVICE, which the provided systemd unit and Docker image grant.
     ports:
@@ -94,8 +96,16 @@ sources:
       # - port: 6379
       #   name: redis
       #   categories: [14, 15]
-    threshold: 1             # connections before a report
-    window: 1h
+    # When to report an address. Any one of these, within `window`, is enough.
+    # A single connection to one port never is: research scanners, retries
+    # and stray clients do exactly that, and they are recorded on the
+    # dashboard without being reported.
+    min_ports: 2             # it connected to this many different decoy ports (0 = off)
+    min_connections: 3       # it connected this many times in total (at least 2)
+    report_login_attempts: true  # it typed a username and password at a decoy
+                                 # with `prompts` (telnet above): reported at once,
+                                 # with 18 Brute-Force added to the port's categories
+    window: 24h              # long enough to catch scanners that come back hours later
     max_conns: 64            # concurrent honeypot connections (extra ones are recorded and closed)
     read_timeout: 5s         # how long to listen for a payload
     max_payload: 512         # bytes of payload kept

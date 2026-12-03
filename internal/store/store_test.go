@@ -156,3 +156,45 @@ func TestDashboardQueries(t *testing.T) {
 		t.Fatalf("prune ev=%d rep=%d err=%v", ev, rep, err)
 	}
 }
+
+func TestEventsBySourceAndUnreported(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	add := func(ip, source string, ago time.Duration, port int) {
+		t.Helper()
+		if err := s.InsertEvent(ctx, event.Event{Time: now.Add(-ago), IP: netip.MustParseAddr(ip),
+			Source: source, Kind: event.KindConnect, Port: port}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("45.135.232.10", "honeypot", 30*time.Hour, 2222) // outside 24h
+	add("45.135.232.10", "honeypot", 2*time.Hour, 2323)
+	add("45.135.232.11", "honeypot", time.Hour, 5555)
+	add("45.135.232.12", "ssh", time.Hour, 0)
+	add("45.135.232.13", "honeypot", time.Minute, 2222)
+
+	evs, err := s.EventsBySource(ctx, "honeypot", now.Add(-24*time.Hour), 100)
+	if err != nil || len(evs) != 3 || evs[0].IP != "45.135.232.10" || evs[0].Port != 2323 || evs[2].IP != "45.135.232.13" {
+		t.Fatalf("events = %+v err=%v", evs, err)
+	}
+	// With a limit, the newest events are kept, still oldest first.
+	if evs, _ := s.EventsBySource(ctx, "honeypot", now.Add(-48*time.Hour), 2); len(evs) != 2 || evs[0].Port != 5555 || evs[1].Port != 2222 {
+		t.Fatalf("limited events = %+v", evs)
+	}
+
+	// .10 is queued, .11 was reported, .12's report failed, .13 was never reported.
+	_, _ = s.UpsertPending(ctx, "45.135.232.10", []int{14}, "honeypot", now, now.Add(time.Hour))
+	for ip, st := range map[string]string{"45.135.232.11": StatusSent, "45.135.232.12": StatusFailed} {
+		_, _ = s.UpsertPending(ctx, ip, []int{14}, "honeypot", now, now)
+		due, _ := s.DuePending(ctx, now, 10)
+		for _, r := range due {
+			if r.IP == ip {
+				_ = s.FinishReport(ctx, r.ID, Finish{Status: st, SentAt: now})
+			}
+		}
+	}
+	o, err := s.Overview(ctx, now)
+	if err != nil || o.IPsSeen24h != 4 || o.UnreportedIPs24h != 2 {
+		t.Fatalf("seen=%d unreported=%d err=%v", o.IPsSeen24h, o.UnreportedIPs24h, err)
+	}
+}

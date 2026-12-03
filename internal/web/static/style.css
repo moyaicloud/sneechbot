@@ -255,6 +255,8 @@ table.data td.empty { color: var(--ink-2); text-align: center; padding: 24px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 .facts dt { color: var(--ink-2); }
 .facts dd { margin: 0; }
+.rules { margin: 4px 0 0; padding-left: 18px; }
+.rules li + li { margin-top: 4px; }
 .report { border-top: 1px solid var(--grid); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }
 .report:first-of-type { border-top: 0; padding-top: 0; }
 .report-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }

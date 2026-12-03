@@ -110,6 +110,47 @@ func TestPagesRenderAndEscape(t *testing.T) {
 	}
 }
 
+func TestUnreportedAddressExplainsThresholds(t *testing.T) {
+	s, st := newServer(t, "")
+	seed(t, st)
+	ctx := context.Background()
+	// One login-free honeypot hit: stored, shown, not reported.
+	_ = st.InsertEvent(ctx, event.Event{Time: now.Add(-time.Minute), IP: netip.MustParseAddr("45.135.232.50"),
+		Source: event.SourceHoneypot, Kind: event.KindProbe, Port: 2222, Detail: "SSH-2.0-Go"})
+	res, body := get(t, s, "/ip/45.135.232.50")
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	for _, want := range []string{"has not reported the address", "sent data",
+		"Honeypot: 2 different ports, 3 connections or a login attempt at a fake login prompt within 24 hours."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ip page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "SSH: 5 failed logins") {
+		t.Error("rules listed for a source the address never touched")
+	}
+	// A reported address shows no rules.
+	if _, body := get(t, s, "/ip/45.135.232.10"); strings.Contains(body, "Honeypot: 2 different ports") {
+		t.Error("rules shown for a reported address")
+	}
+	// The overview counts it as seen but not reported.
+	if _, body := get(t, s, "/"); !strings.Contains(body, "1 not reported") {
+		t.Error("overview missing the not-reported count")
+	}
+}
+
+func TestWindowText(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		24 * time.Hour: "24 hours", time.Hour: "1 hour", 10 * time.Minute: "10 minutes",
+		7 * 24 * time.Hour: "7 days", 90 * time.Second: "1m30s",
+	} {
+		if got := windowText(d); got != want {
+			t.Errorf("windowText(%s) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestErrors(t *testing.T) {
 	s, _ := newServer(t, "")
 	if res, _ := get(t, s, "/ip/not-an-ip"); res.StatusCode != 400 {

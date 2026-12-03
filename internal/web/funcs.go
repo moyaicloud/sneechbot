@@ -143,6 +143,25 @@ func humanDuration(d time.Duration) string {
 	}
 }
 
+// windowText writes a detection window in words: "24 hours", "10 minutes".
+func windowText(d time.Duration) string {
+	unit := func(n int, one string) string {
+		if n == 1 {
+			return "1 " + one
+		}
+		return fmt.Sprintf("%d %ss", n, one)
+	}
+	switch {
+	case d >= 48*time.Hour && d%(24*time.Hour) == 0:
+		return unit(int(d/(24*time.Hour)), "day")
+	case d >= time.Hour && d%time.Hour == 0:
+		return unit(int(d/time.Hour), "hour")
+	case d >= time.Minute && d%time.Minute == 0:
+		return unit(int(d/time.Minute), "minute")
+	}
+	return d.String()
+}
+
 // scoreLevel buckets an AbuseIPDB confidence score; the number is always
 // printed next to the color, so the color never carries meaning alone.
 func scoreLevel(p *int) string {
@@ -183,7 +202,11 @@ func kindLabel(kind string) string {
 	case "ban":
 		return "fail2ban ban"
 	case "connect":
-		return "honeypot hit"
+		return "connected"
+	case "probe":
+		return "sent data"
+	case "login_attempt":
+		return "login attempt"
 	}
 	return kind
 }

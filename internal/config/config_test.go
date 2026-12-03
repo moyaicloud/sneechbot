@@ -28,8 +28,12 @@ func TestLoadDefaultsDryRun(t *testing.T) {
 
 func TestExampleConfigIsValid(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "test-key")
-	if _, err := Load("../../config.example.yml"); err != nil {
+	c, err := Load("../../config.example.yml")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(c.Warnings) != 0 {
+		t.Fatalf("example config has warnings: %v", c.Warnings)
 	}
 }
 
@@ -60,6 +64,11 @@ func TestValidationErrors(t *testing.T) {
 		"bad duration":   "abuseipdb: {dry_run: true, settle_delay: soon}",
 		"bad ssh mode":   "abuseipdb: {dry_run: true}\nsources: {ssh: {mode: syslog}}",
 		"zero threshold": "abuseipdb: {dry_run: true}\nsources: {ssh: {threshold: 0}}",
+		"one connection": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_connections: 1}}",
+		"min ports one":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 1}}",
+		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 4}}",
+		"one port, two":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}]}}",
+		"short window":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {window: 10s}}",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -92,5 +101,31 @@ func TestIsLoopbackListen(t *testing.T) {
 		if got := IsLoopbackListen(addr); got != want {
 			t.Errorf("%s: %v", addr, got)
 		}
+	}
+}
+
+func TestHoneypotDefaultsAndOldThreshold(t *testing.T) {
+	t.Setenv("ABUSEIPDB_API_KEY", "")
+	c, err := Load(write(t, "abuseipdb: {dry_run: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := c.Sources.Honeypot
+	if h.MinPorts != 2 || h.MinConnections != 3 || !h.ReportLoginAttempts || h.Window.D().Hours() != 24 || len(c.Warnings) != 0 {
+		t.Fatalf("honeypot defaults = %+v warnings=%v", h, c.Warnings)
+	}
+
+	// A config written for the old one-hit rule still loads, with a warning.
+	c, err = Load(write(t, "abuseipdb: {dry_run: true}\nsources: {honeypot: {threshold: 1, window: 1h}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Warnings) != 1 || c.Sources.Honeypot.MinConnections != 3 {
+		t.Fatalf("warnings = %v", c.Warnings)
+	}
+
+	// With a single decoy port, the port rule can be turned off.
+	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 2323}]}}\n")); err != nil {
+		t.Fatal(err)
 	}
 }

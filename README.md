@@ -13,7 +13,7 @@ It is a single Go binary. It needs no runtime, makes no outbound calls except to
 | **SSH logs** (`auth.log` or journald) | Failed logins, non-existent users, abandoned authentication | 5 in 10 min | 18 Brute-Force, 22 SSH |
 | | Scanners: no SSH banner, bad protocol, no matching key exchange | 3 in 10 min | 14 Port Scan, 22 SSH |
 | **fail2ban** (`fail2ban.log`) | Every `Ban` (not `Restore Ban` or `Unban`) | 1 | Per jail: `sshd` → 18,22; `nginx-botsearch` → 19,21; `postfix*` → 11,18; others → 15 |
-| **Built-in honeypot** | Any connection to a decoy port (default 2222, 2323, 5555) | 1 | 14 Port Scan plus 22 SSH or 23 IoT, per port |
+| **Built-in honeypot** | Connections to decoy ports (default 2222, 2323, 5555) | 2 different ports, or 3 connections, in 24 h. A login attempt at the fake telnet prompt counts at once. One hit on one port is never reported. | 14 Port Scan plus 22 SSH or 23 IoT, per port; 18 Brute-Force for a login attempt |
 
 Events from the same address are merged into **one report**: the bot waits a short settle delay (2 min by default) before sending. Each address is reported at most once per cooldown (24 h by default).
 
@@ -22,8 +22,8 @@ Example comment, as sent to AbuseIPDB (one line; wrapped here):
 ```
 SSH brute-force: 11 failed login attempts between 2026-12-03 14:02:11 and 14:06:23 UTC;
 non-existent usernames tried: oracle, guest, ubuntu, git, test. Honeypot: unsolicited 1
-connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; sent on 2323/telnet:
-"root\r\nxc3511\r\n". Banned by fail2ban (jail: sshd). Automated report by abusebot.
+connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; login attempt on
+2323/telnet: "root\r\nxc3511\r\n". Banned by fail2ban (jail: sshd). Automated report by abusebot.
 ```
 
 ### Privacy safeguards
@@ -38,14 +38,14 @@ connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; sent on 2323/t
 Open `http://127.0.0.1:8080`. It listens on localhost by default; see [Reaching the dashboard](#reaching-the-dashboard).
 
 - **Overview**
-  - Reports today, this week and in total; the queue; events in the last 24 h; average abuse score.
+  - Reports today, this week and in total; the queue; events in the last 24 h, and how many of those addresses were not reported; average abuse score.
   - Reports per day (30 days) and events per hour by source (24 h). Both charts have hover tooltips and a table view.
   - **Budget and quota**: your daily limits, and AbuseIPDB's own remaining quota and reset time.
   - **Source health**: whether each log file or honeypot port is working, and when it last saw something.
   - Top countries, networks, usage types, usernames tried, honeypot ports and fail2ban jails.
   - Recent reports, with score, country, categories and a link to the address's AbuseIPDB page.
 - **Reported IPs**: filter by IP, source, category, country, minimum score or status.
-- **One IP**: the AbuseIPDB lookup (score, ISP, usage type, Tor, total reports), every report the bot sent with the **exact comment**, and the raw events.
+- **One IP**: the AbuseIPDB lookup (score, ISP, usage type, Tor, total reports), every report the bot sent with the **exact comment**, and the raw events. For an address that was not reported, it lists the thresholds that apply.
 - **JSON**: `/api/stats.json` and `/api/reports.json` for scripts; `/healthz` for uptime checks (no login needed).
 
 The dashboard is read-only. It adapts to light and dark mode and refreshes itself every 30 s.
@@ -145,6 +145,7 @@ Everything is in [`config.example.yml`](config.example.yml), with every default 
 | `abuseipdb.redact` | Your domains, and your public IP if the server is behind cloud NAT. They never appear in a public report. |
 | `sources.ssh.path`, `mode` | The log is `/var/log/secure` on RHEL, Fedora and Alma. It is readable only by root there, so use `mode: journald` with the systemd install. |
 | `sources.ssh.threshold`, `window` | How many failures make an address worth reporting. |
+| `sources.honeypot.min_ports`, `min_connections`, `report_login_attempts`, `window` | When the honeypot reports an address; see [below](#when-the-honeypot-reports). |
 | `sources.honeypot.ports` | Decoy ports. Pick ports **no real service uses**; the bot logs an error and marks the port down on the dashboard if one is taken. Ports below 1024 (such as 23) work, because the unit and image grant `CAP_NET_BIND_SERVICE`. |
 | `web.listen`, `ABUSEBOT_WEB_PASSWORD` | Where the dashboard listens. The bot refuses to start on a non-local address without a password. |
 
@@ -166,7 +167,21 @@ sudo ufw allow 2323/tcp
 sudo ufw allow 5555/tcp
 ```
 
-Internet-wide research scanners (Censys, Shodan and similar) also hit honeypots. Reporting them as port scans is accurate. If you would rather not, add their ranges to `ignore`.
+### When the honeypot reports
+
+A single connection to one decoy port is recorded and shown on the dashboard, but **never reported on its own**. Research scanners, retries and stray clients do exactly that. An address is reported once, within `window` (24 h), it does any one of these:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `min_ports` | 2 | It connected to this many **different** decoy ports. Set it to 0 if you only run one decoy. |
+| `min_connections` | 3 | It connected this many times in total, on any decoy ports. |
+| `report_login_attempts` | `true` | It typed a username and then a password (blank counts) at a decoy that has `prompts`, such as the telnet one. This is reported at once, with 18 Brute-Force added. An HTTP request, TLS handshake or SSH client sent to that port is not mistaken for a login. |
+
+Later hits from the same address merge into the queued report during the settle delay. The counts survive restarts: at startup the bot rebuilds them from the events stored in the last `window`.
+
+Internet-wide research scanners (Censys, Shodan and similar) that probe several decoy ports are still reported as port scans, which is accurate. If you would rather not report them, add their ranges to `ignore`.
+
+> **Upgrading from an earlier version?** Older example configs had `threshold: 1` and `window: 1h` under `sources.honeypot`. Delete the `threshold` line, which is now ignored with a warning in the log and in `abusebot verify`, and set `window: 24h`.
 
 ### Reaching the dashboard
 
@@ -190,6 +205,7 @@ honeypot ports ──────┘     │      (threshold within     (settle 
 
 How each part works:
 - **Log reading:** files are followed like `tail -F`. The bot survives rotation and truncation, and remembers its position across restarts, so lines are neither skipped nor read twice.
+- **Restarts:** the honeypot's counts are rebuilt from the database at startup, so a restart does not reset them. Addresses already reported stay in cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot caps concurrent connections at 64 and drops new ones beyond that, to stay safe under floods.
 - **AbuseIPDB limits:**
   - A daily-limit `429` pauses sending until AbuseIPDB's reset time, and queued reports are kept.

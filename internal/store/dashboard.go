@@ -12,17 +12,20 @@ import (
 
 // Overview holds the headline numbers for the dashboard.
 type Overview struct {
-	ReportsToday   int     `json:"reports_today"`
-	Reports7d      int     `json:"reports_7d"`
-	ReportsTotal   int     `json:"reports_total"`
-	UniqueIPs      int     `json:"unique_ips_reported"`
-	Pending        int     `json:"pending"`
-	Failed24h      int     `json:"failed_24h"`
-	Skipped24h     int     `json:"skipped_24h"`
-	Events24h      int     `json:"events_24h"`
-	IPsSeen24h     int     `json:"ips_seen_24h"`
-	AvgScore30d    float64 `json:"avg_score_30d"`
-	EnrichedIPs30d int     `json:"enriched_ips_30d"`
+	ReportsToday int `json:"reports_today"`
+	Reports7d    int `json:"reports_7d"`
+	ReportsTotal int `json:"reports_total"`
+	UniqueIPs    int `json:"unique_ips_reported"`
+	Pending      int `json:"pending"`
+	Failed24h    int `json:"failed_24h"`
+	Skipped24h   int `json:"skipped_24h"`
+	Events24h    int `json:"events_24h"`
+	IPsSeen24h   int `json:"ips_seen_24h"`
+	// UnreportedIPs24h counts addresses seen in the last 24 h that have no
+	// queued or sent report: they stayed below every threshold.
+	UnreportedIPs24h int     `json:"unreported_ips_24h"`
+	AvgScore30d      float64 `json:"avg_score_30d"`
+	EnrichedIPs30d   int     `json:"enriched_ips_30d"`
 }
 
 func dayStart(t time.Time) time.Time {
@@ -53,6 +56,12 @@ func (s *Store) Overview(ctx context.Context, now time.Time) (*Overview, error) 
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*), COUNT(DISTINCT ip) FROM events WHERE ts >= ?`, d1).
 		Scan(&o.Events24h, &o.IPsSeen24h); err != nil {
+		return nil, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM (SELECT DISTINCT ip FROM events WHERE ts >= ?) e
+		 WHERE NOT EXISTS (SELECT 1 FROM reports r WHERE r.ip = e.ip AND r.status IN ('pending','sent','dry_run'))`, d1).
+		Scan(&o.UnreportedIPs24h); err != nil {
 		return nil, err
 	}
 	var avg sql.NullFloat64

@@ -50,6 +50,9 @@ type Config struct {
 
 	// IgnorePrefixes is Ignore parsed during Validate.
 	IgnorePrefixes []netip.Prefix `yaml:"-"`
+	// Warnings lists settings that were accepted but deserve attention,
+	// such as keys that are no longer used. Filled by Validate.
+	Warnings []string `yaml:"-"`
 }
 
 // AbuseIPDB holds API and reporting settings.
@@ -102,15 +105,25 @@ type Fail2ban struct {
 }
 
 // Honeypot configures the decoy TCP listeners.
+//
+// An address is reported once, within Window, it hits MinPorts different
+// ports, connects MinConnections times, or (with ReportLoginAttempts) types
+// a login at a decoy's login prompt. A single connection to one port is
+// never enough: research scanners and stray clients do exactly that.
 type Honeypot struct {
-	Enabled     bool           `yaml:"enabled"`
-	Listen      string         `yaml:"listen"` // bind address, "" = all interfaces
-	Ports       []HoneypotPort `yaml:"ports"`
-	Threshold   int            `yaml:"threshold"`
-	Window      Duration       `yaml:"window"`
-	MaxConns    int            `yaml:"max_conns"`
-	ReadTimeout Duration       `yaml:"read_timeout"`
-	MaxPayload  int            `yaml:"max_payload"`
+	Enabled             bool           `yaml:"enabled"`
+	Listen              string         `yaml:"listen"` // bind address, "" = all interfaces
+	Ports               []HoneypotPort `yaml:"ports"`
+	MinPorts            int            `yaml:"min_ports"`
+	MinConnections      int            `yaml:"min_connections"`
+	ReportLoginAttempts bool           `yaml:"report_login_attempts"`
+	Window              Duration       `yaml:"window"`
+	MaxConns            int            `yaml:"max_conns"`
+	ReadTimeout         Duration       `yaml:"read_timeout"`
+	MaxPayload          int            `yaml:"max_payload"`
+	// Threshold is no longer used (replaced by MinPorts and MinConnections).
+	// It is still accepted so older config files load; Validate warns.
+	Threshold int `yaml:"threshold"`
 }
 
 // HoneypotPort is one decoy port.
@@ -201,11 +214,13 @@ func Default() *Config {
 					{Port: 2323, Name: "telnet", Banner: "\r\nlogin: ", Prompts: []string{"Password: "}, Categories: []int{14, 23}},
 					{Port: 5555, Name: "adb", Categories: []int{14, 23}},
 				},
-				Threshold:   1,
-				Window:      Duration(time.Hour),
-				MaxConns:    64,
-				ReadTimeout: Duration(5 * time.Second),
-				MaxPayload:  512,
+				MinPorts:            2,
+				MinConnections:      3,
+				ReportLoginAttempts: true,
+				Window:              Duration(24 * time.Hour),
+				MaxConns:            64,
+				ReadTimeout:         Duration(5 * time.Second),
+				MaxPayload:          512,
 			},
 		},
 		Web: Web{
@@ -263,6 +278,7 @@ func (c *Config) ApplyEnv() {
 func (c *Config) Validate() error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	c.Warnings = nil
 
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -366,8 +382,18 @@ func (c *Config) Validate() error {
 			}
 			checkCats(add, fmt.Sprintf("sources.honeypot.ports[%d].categories", i), p.Categories)
 		}
-		if h.Threshold < 1 {
-			add("sources.honeypot.threshold must be at least 1")
+		if h.Threshold != 0 {
+			c.Warnings = append(c.Warnings, fmt.Sprintf(
+				"sources.honeypot.threshold (%d) is no longer used and is ignored: the honeypot now reports after "+
+					"min_ports different ports, min_connections connections or a login attempt; remove the line", h.Threshold))
+		}
+		if h.MinConnections < 2 {
+			add("sources.honeypot.min_connections must be at least 2 (one connection alone is not reported)")
+		}
+		if h.MinPorts == 1 || h.MinPorts < 0 {
+			add("sources.honeypot.min_ports must be 0 (off) or at least 2")
+		} else if h.MinPorts > len(h.Ports) && len(h.Ports) > 0 {
+			add("sources.honeypot.min_ports is %d but only %d ports are configured", h.MinPorts, len(h.Ports))
 		}
 		if h.MaxConns < 1 {
 			add("sources.honeypot.max_conns must be at least 1")
@@ -378,8 +404,8 @@ func (c *Config) Validate() error {
 		if h.MaxPayload < 0 || h.MaxPayload > 64*1024 {
 			add("sources.honeypot.max_payload must be between 0 and 65536")
 		}
-		if h.Window.D() < time.Second {
-			add("sources.honeypot.window must be at least 1s")
+		if h.Window.D() < time.Minute || h.Window.D() > 7*24*time.Hour {
+			add("sources.honeypot.window must be between 1m and 168h (7 days)")
 		}
 	}
 

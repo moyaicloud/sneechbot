@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
 	"github.com/moyaicloud/abusedbip-bot/internal/config"
 	"github.com/moyaicloud/abusedbip-bot/internal/event"
 )
@@ -83,7 +86,7 @@ func (h *Honeypot) serve(ctx context.Context, ln net.Listener, p config.Honeypot
 			}()
 		default:
 			// Saturated: record the connection without talking to it.
-			h.record(conn, p, name, "connection dropped (honeypot busy)")
+			h.record(conn, p, name, event.KindConnect, "connection dropped (honeypot busy)")
 			conn.Close()
 		}
 	}
@@ -98,7 +101,7 @@ func (h *Honeypot) handle(ctx context.Context, conn net.Conn, p config.HoneypotP
 
 	if p.Banner != "" {
 		if _, err := conn.Write([]byte(p.Banner)); err != nil {
-			h.record(conn, p, name, "")
+			h.record(conn, p, name, event.KindConnect, "")
 			return
 		}
 	}
@@ -126,10 +129,10 @@ func (h *Honeypot) handle(ctx context.Context, conn net.Conn, p config.HoneypotP
 	if len(payload) > 0 {
 		detail = SanitizeText(string(payload), 200)
 	}
-	h.record(conn, p, name, detail)
+	h.record(conn, p, name, ClassifyPayload(p, payload), detail)
 }
 
-func (h *Honeypot) record(conn net.Conn, p config.HoneypotPort, name, detail string) {
+func (h *Honeypot) record(conn net.Conn, p config.HoneypotPort, name, kind, detail string) {
 	ta, ok := conn.RemoteAddr().(*net.TCPAddr)
 	if !ok {
 		return
@@ -138,15 +141,107 @@ func (h *Honeypot) record(conn net.Conn, p config.HoneypotPort, name, detail str
 		Time:       h.Now(),
 		IP:         ta.AddrPort().Addr().Unmap(),
 		Source:     event.SourceHoneypot,
-		Kind:       event.KindConnect,
+		Kind:       kind,
 		Rule:       event.RuleHoneypot,
 		Port:       p.Port,
 		Detail:     detail,
-		Categories: p.Categories,
+		Categories: HoneypotCategories(p, kind),
 	}
 	sent := event.Emit(h.Out, ev)
 	h.Health.Seen(name, ev.Time, !sent)
 	h.Health.Seen(event.SourceHoneypot, ev.Time, !sent)
+}
+
+// loginName is what a username typed at a login prompt looks like. Probes
+// for other protocols (an HTTP request line, a TLS handshake, Redis
+// commands) do not match, so they are not mistaken for login attempts.
+var loginName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
+
+// ClassifyPayload says what a honeypot client did: nothing (connect), sent
+// something (probe), or, on a port with login prompts, typed a username
+// and then a password line (login_attempt). The password may be empty:
+// IoT bots try blank passwords too.
+func ClassifyPayload(p config.HoneypotPort, payload []byte) string {
+	if len(payload) == 0 {
+		return event.KindConnect
+	}
+	if len(p.Prompts) == 0 {
+		return event.KindProbe
+	}
+	text := string(stripTelnet(payload))
+	text = strings.NewReplacer("\r\n", "\n", "\r\x00", "\n", "\r", "\n").Replace(text)
+	lines := strings.Split(text, "\n")
+	lines = lines[:len(lines)-1] // the last piece was not terminated
+	for i, l := range lines {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if loginName.MatchString(l) && !strings.HasPrefix(l, "SSH-") && i+1 < len(lines) {
+			return event.KindLogin
+		}
+		break
+	}
+	return event.KindProbe
+}
+
+// stripTelnet removes telnet option negotiation (IAC sequences), which
+// real telnet clients send before any typed text.
+func stripTelnet(b []byte) []byte {
+	const (
+		iac  = 0xff
+		sb   = 0xfa
+		se   = 0xf0
+		will = 0xfb
+	)
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] != iac {
+			out = append(out, b[i])
+			continue
+		}
+		if i+1 >= len(b) {
+			break
+		}
+		switch c := b[i+1]; {
+		case c == iac: // escaped 0xff data byte
+			out = append(out, iac)
+			i++
+		case c == sb: // subnegotiation until IAC SE
+			j := i + 2
+			for j+1 < len(b) && (b[j] != iac || b[j+1] != se) {
+				j++
+			}
+			i = j + 1
+		case c >= will: // WILL, WONT, DO, DONT + option
+			i += 2
+		default: // two-byte command
+			i++
+		}
+	}
+	return out
+}
+
+// loginCategories are added when a client types a login at a decoy prompt.
+var loginCategories = []int{18} // Brute-Force
+
+// HoneypotCategories returns the categories for an event of kind on port p:
+// the port's own, plus Brute-Force for a login attempt.
+func HoneypotCategories(p config.HoneypotPort, kind string) []int {
+	if kind == event.KindLogin {
+		return abuseipdb.MergeCategories(p.Categories, loginCategories)
+	}
+	return p.Categories
+}
+
+// HoneypotPortConfig finds the configuration of port, if it is a decoy.
+func HoneypotPortConfig(port int, ports []config.HoneypotPort) (config.HoneypotPort, bool) {
+	for _, p := range ports {
+		if p.Port == port {
+			return p, true
+		}
+	}
+	return config.HoneypotPort{}, false
 }
 
 // PortLabel renders "2323/telnet" for a port with a name.

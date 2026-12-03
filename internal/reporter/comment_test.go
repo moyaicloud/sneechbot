@@ -45,6 +45,23 @@ func TestBuildCommentCombined(t *testing.T) {
 	}
 }
 
+func TestBuildCommentLoginAttemptFirst(t *testing.T) {
+	labels := map[int]string{2222: "2222/ssh", 2323: "2323/telnet", 5555: "5555/adb"}
+	evs := []store.EventRow{
+		row("honeypot", "probe", 0, func(r *store.EventRow) { r.Port = 2222; r.Detail = `SSH-2.0-Go\r\n` }),
+		row("honeypot", "probe", 5, func(r *store.EventRow) { r.Port = 5555; r.Detail = `CNXN\x00` }),
+		row("honeypot", "probe", 9, func(r *store.EventRow) { r.Port = 2323; r.Detail = `\xff\xfd\x01` }),
+		row("honeypot", "login_attempt", 12, func(r *store.EventRow) { r.Port = 2323; r.Detail = `root\r\nxc3511\r\n` }),
+	}
+	got := BuildComment(evs, CommentOptions{PortLabel: func(p int) string { return labels[p] }})
+	want := `Honeypot: unsolicited 4 connections to unused port 2222/ssh, 2323/telnet (x2), 5555/adb ` +
+		`between 2026-12-03 14:02:11 and 14:02:23 UTC; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; ` +
+		`sent on 2222/ssh: "SSH-2.0-Go\r\n".`
+	if got != want {
+		t.Fatalf("comment:\n got %s\nwant %s", got, want)
+	}
+}
+
 func TestBuildCommentRedactsAndLimits(t *testing.T) {
 	var evs []store.EventRow
 	for i := 0; i < 200; i++ {

@@ -244,6 +244,20 @@ func (s *Store) EventsForIP(ctx context.Context, ip string, since time.Time, lim
 	return scanEvents(rows)
 }
 
+// EventsBySource returns the newest limit events from source at or after
+// since, oldest first. Used to rebuild detector state after a restart.
+func (s *Store) EventsBySource(ctx context.Context, source string, since time.Time, limit int) ([]EventRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM (
+		   SELECT id, ts, ip, source, kind, port, username, detail FROM events
+		   WHERE ts >= ? AND source = ? ORDER BY ts DESC, id DESC LIMIT ?
+		 ) ORDER BY ts, id`, unix(since), source, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
+}
+
 // RecentEventsForIP returns the newest events for ip, newest first.
 func (s *Store) RecentEventsForIP(ctx context.Context, ip string, limit int) ([]EventRow, error) {
 	rows, err := s.db.QueryContext(ctx,

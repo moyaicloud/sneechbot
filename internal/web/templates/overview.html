@@ -30,7 +30,7 @@
   <div class="tile">
     <div class="tile-label">Events in 24h</div>
     <div class="tile-value">{{comma .O.Events24h}}</div>
-    <div class="tile-sub">from {{comma .O.IPsSeen24h}} IPs</div>
+    <div class="tile-sub">from {{comma .O.IPsSeen24h}} IPs · {{comma .O.UnreportedIPs24h}} not reported</div>
   </div>
   <div class="tile">
     <div class="tile-label">Avg. abuse score, 30d</div>

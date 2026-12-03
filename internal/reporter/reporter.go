@@ -122,7 +122,7 @@ func (r *Reporter) Trigger(ctx context.Context, t *detect.Trigger) error {
 		return err
 	}
 	if created {
-		r.Logger.Info("report queued", "ip", ip, "rule", t.Rule, "count", t.Count,
+		r.Logger.Info("report queued", "ip", ip, "rule", t.Rule, "reason", t.Reason, "count", t.Count,
 			"categories", abuseipdb.JoinCategories(t.Categories), "send_in", r.Cfg.SettleDelay.D().String())
 	}
 	select {

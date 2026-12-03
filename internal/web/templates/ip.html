@@ -39,11 +39,12 @@
       </div>
       <div>{{template "cats" .Categories}} {{template "sources" .Sources}}</div>
       {{if .Comment}}<blockquote class="comment">{{.Comment}}</blockquote>{{end}}
-      <div class="muted small">{{comma .EventCount}} events from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>
+      <div class="muted small">{{comma .EventCount}} event{{if ne .EventCount 1}}s{{end}} from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>
       {{if .Error}}<div class="small error-text">{{.Error}}</div>{{end}}
     </article>
     {{else}}
-    <p class="muted">This bot has not reported the address.</p>
+    <p class="muted">This bot has not reported the address.{{if .Rules}} It reports an address once it reaches one of these thresholds:{{end}}</p>
+    {{with .Rules}}<ul class="rules muted">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
     {{end}}
   </section>
 </div>

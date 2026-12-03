@@ -14,10 +14,17 @@ func ev(ip string, rule string, at time.Duration, cats ...int) event.Event {
 	return event.Event{IP: netip.MustParseAddr(ip), Rule: rule, Source: "ssh", Time: t0.Add(at), Categories: cats}
 }
 
+// hp is a honeypot event on port with the given kind.
+func hp(ip string, at time.Duration, port int, kind string, cats ...int) event.Event {
+	return event.Event{IP: netip.MustParseAddr(ip), Rule: event.RuleHoneypot, Source: event.SourceHoneypot,
+		Kind: kind, Port: port, Time: t0.Add(at), Categories: cats}
+}
+
 func newDet() *Detector {
 	return New(map[string]Rule{
-		event.RuleSSHAuth:  {Threshold: 3, Window: 10 * time.Minute},
-		event.RuleHoneypot: {Threshold: 1, Window: time.Hour},
+		event.RuleSSHAuth: {Threshold: 3, Window: 10 * time.Minute},
+		// The honeypot defaults: 2 ports, 3 connections or a login attempt.
+		event.RuleHoneypot: {Threshold: 3, Window: 24 * time.Hour, MinPorts: 2, InstantKinds: []string{event.KindLogin}},
 	}, []netip.Prefix{netip.MustParsePrefix("8.8.8.0/24")}, false)
 }
 
@@ -53,10 +60,9 @@ func TestWindowExpires(t *testing.T) {
 
 func TestCategoriesMerged(t *testing.T) {
 	d := newDet()
-	d.Observe(ev("45.135.232.10", event.RuleHoneypot, 0, 14, 23))
-	d = newDet()
-	tr := d.Observe(ev("45.135.232.10", event.RuleHoneypot, 0, 23, 14, 15))
-	if tr == nil || len(tr.Categories) != 3 || tr.Categories[0] != 14 {
+	d.Observe(hp("45.135.232.10", 0, 2323, event.KindConnect, 23, 14))
+	tr := d.Observe(hp("45.135.232.10", time.Minute, 2222, event.KindConnect, 14, 22))
+	if tr == nil || len(tr.Categories) != 3 || tr.Categories[0] != 14 || tr.Categories[2] != 23 {
 		t.Fatalf("categories = %+v", tr)
 	}
 }
@@ -104,14 +110,76 @@ func TestSweepAndCap(t *testing.T) {
 
 func TestLateCategoriesRetrigger(t *testing.T) {
 	d := newDet()
-	if tr := d.Observe(ev("45.135.232.10", event.RuleHoneypot, 0, 14, 23)); tr == nil {
-		t.Fatal("first hit should fire")
+	d.Observe(hp("45.135.232.10", 0, 2323, event.KindConnect, 14, 23))
+	if tr := d.Observe(hp("45.135.232.10", time.Second, 5555, event.KindConnect, 14, 23)); tr == nil {
+		t.Fatal("second port should fire")
 	}
-	if tr := d.Observe(ev("45.135.232.10", event.RuleHoneypot, time.Second, 14, 23)); tr != nil {
+	if tr := d.Observe(hp("45.135.232.10", 2*time.Second, 5555, event.KindProbe, 14, 23)); tr != nil {
 		t.Fatal("same categories must not re-trigger")
 	}
-	tr := d.Observe(ev("45.135.232.10", event.RuleHoneypot, 2*time.Second, 14, 22))
-	if tr == nil || len(tr.Categories) != 3 {
+	tr := d.Observe(hp("45.135.232.10", 3*time.Second, 2222, event.KindConnect, 14, 22))
+	if tr == nil || len(tr.Categories) != 3 || tr.Reason != "new categories" {
 		t.Fatalf("new category should re-trigger with the union: %+v", tr)
+	}
+	// A login attempt after the rule fired adds Brute-Force to the queued report.
+	tr = d.Observe(hp("45.135.232.10", 4*time.Second, 2323, event.KindLogin, 14, 18, 23))
+	if tr == nil || len(tr.Categories) != 4 {
+		t.Fatalf("login attempt should add category 18: %+v", tr)
+	}
+}
+
+func TestHoneypotSingleHitNotReported(t *testing.T) {
+	d := newDet()
+	if tr := d.Observe(hp("45.135.232.10", 0, 2222, event.KindConnect, 14, 22)); tr != nil {
+		t.Fatalf("one connection to one port fired: %+v", tr)
+	}
+	if tr := d.Observe(hp("45.135.232.10", time.Hour, 2222, event.KindProbe, 14, 22)); tr != nil {
+		t.Fatalf("two connections to one port fired: %+v", tr)
+	}
+	// The third connection, hours later but inside the 24h window, fires.
+	tr := d.Observe(hp("45.135.232.10", 20*time.Hour, 2222, event.KindConnect, 14, 22))
+	if tr == nil || tr.Count != 3 || tr.Reason != "3 events" {
+		t.Fatalf("third connection: %+v", tr)
+	}
+}
+
+func TestHoneypotTwoPorts(t *testing.T) {
+	d := newDet()
+	d.Observe(hp("45.135.232.10", 0, 2222, event.KindConnect, 14, 22))
+	tr := d.Observe(hp("45.135.232.10", 5*time.Hour, 5555, event.KindConnect, 14, 23))
+	if tr == nil || tr.Reason != "2 ports" || tr.Count != 2 {
+		t.Fatalf("second port: %+v", tr)
+	}
+	// Different addresses never add up.
+	if tr := d.Observe(hp("45.135.232.11", 5*time.Hour, 2323, event.KindConnect, 14, 23)); tr != nil {
+		t.Fatalf("other address fired: %+v", tr)
+	}
+}
+
+func TestHoneypotLoginFiresAtOnce(t *testing.T) {
+	d := newDet()
+	tr := d.Observe(hp("45.135.232.10", 0, 2323, event.KindLogin, 14, 18, 23))
+	if tr == nil || tr.Reason != event.KindLogin || len(tr.Categories) != 3 {
+		t.Fatalf("login attempt: %+v", tr)
+	}
+}
+
+func TestHoneypotWindowExpires(t *testing.T) {
+	d := newDet()
+	d.Observe(hp("45.135.232.10", 0, 2222, event.KindConnect, 14, 22))
+	// 25h later the first hit no longer counts: a second port alone is one hit.
+	if tr := d.Observe(hp("45.135.232.10", 25*time.Hour, 5555, event.KindConnect, 14, 23)); tr != nil {
+		t.Fatalf("fired across an expired window: %+v", tr)
+	}
+}
+
+func TestPortsIgnoredWithoutMinPorts(t *testing.T) {
+	d := newDet()
+	// SSH events carry no port rule: two events stay below the threshold of 3.
+	a, b := ev("45.135.232.10", event.RuleSSHAuth, 0), ev("45.135.232.10", event.RuleSSHAuth, time.Second)
+	a.Port, b.Port = 22, 2222
+	d.Observe(a)
+	if tr := d.Observe(b); tr != nil {
+		t.Fatalf("ports counted for a rule without MinPorts: %+v", tr)
 	}
 }

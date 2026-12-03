@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
@@ -430,6 +431,41 @@ type ipPage struct {
 	Info    *store.IPInfo
 	Reports []store.Report
 	Events  []store.EventRow
+	// Rules explains, for each source this address was seen on, what it
+	// takes to be reported. Shown when it has not been reported.
+	Rules []string
+}
+
+// reportRules describes the reporting thresholds of the enabled sources
+// that appear in evs.
+func reportRules(c *config.Config, evs []store.EventRow) []string {
+	seen := map[string]bool{}
+	for _, e := range evs {
+		seen[e.Source] = true
+	}
+	src := c.Sources
+	var out []string
+	if seen[event.SourceSSH] && src.SSH.Enabled {
+		out = append(out, fmt.Sprintf("SSH: %d failed logins, or %d scans, within %s.",
+			src.SSH.Threshold, src.SSH.ScanThreshold, windowText(src.SSH.Window.D())))
+	}
+	if seen[event.SourceFail2ban] && src.Fail2ban.Enabled {
+		out = append(out, "fail2ban: every ban.")
+	}
+	if h := src.Honeypot; seen[event.SourceHoneypot] && h.Enabled {
+		var any []string
+		if h.MinPorts > 0 {
+			any = append(any, fmt.Sprintf("%d different ports", h.MinPorts))
+		}
+		any = append(any, fmt.Sprintf("%d connections", h.MinConnections))
+		if h.ReportLoginAttempts {
+			any = append(any, "a login attempt at a fake login prompt")
+		}
+		list := strings.Join(any[:len(any)-1], ", ") + " or " + any[len(any)-1]
+		out = append(out, fmt.Sprintf("Honeypot: %s within %s. A single connection to one port is never reported.",
+			list, windowText(h.Window.D())))
+	}
+	return out
 }
 
 func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
@@ -456,6 +492,9 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 {
 		s.fail(w, r, http.StatusNotFound, "abusebot has not seen "+ip+".")
 		return
+	}
+	if len(p.Reports) == 0 {
+		p.Rules = reportRules(s.d.Cfg, p.Events)
 	}
 	s.render(w, r, "ip", p)
 }

@@ -412,6 +412,21 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 	if budget <= 0 {
 		return nil
 	}
+	// AbuseIPDB's own count, from the last response's headers: other tools
+	// using the same key spend it too.
+	q, err := r.Store.Quotas(ctx)
+	if err != nil {
+		return err
+	}
+	if cq, ok := q[abuseipdb.EndpointCheck]; ok && cq.Limit > 0 && cq.ResetAt.After(now) {
+		if cq.Remaining <= 0 {
+			r.mu.Lock()
+			r.checkPaused = cq.ResetAt
+			r.mu.Unlock()
+			return nil
+		}
+		budget = min(budget, cq.Remaining)
+	}
 	ips, err := r.Store.IPsNeedingEnrichment(ctx, now.Add(-r.Cfg.EnrichTTL.D()), now.Add(-7*24*time.Hour), 20)
 	if err != nil {
 		return err

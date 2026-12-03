@@ -164,6 +164,7 @@ Everything is in [`config.example.yml`](config.example.yml), with every default 
 | Setting | Why |
 |---|---|
 | `abuseipdb.dry_run` | Start with `true`, switch to `false` when the reports look right. |
+| `abuseipdb.max_reports_per_day`, `max_checks_per_day` | The bot's own daily caps (950 each, under the free tier's 1,000). `abusebot verify report` prints your account's real limits; raise the caps if your account allows more. |
 | `abuseipdb.quiet_period`, `max_wait` | How long a report waits: until the address has been quiet this long (default 1h), or at most this long after its activity began (default 24h). Set `quiet_period: 0s` to send as soon as a threshold is crossed. |
 | `ignore` | Your own IPs, office or VPN ranges, and anything that probes SSH for monitoring. |
 | `abuseipdb.redact` | Your domains, and your public IP if the server is behind cloud NAT. They never appear in a public report. |
@@ -247,8 +248,12 @@ How each part works:
 - **Waiting:** a queued report goes out once its address has been quiet for `quiet_period`, or `max_wait` after its activity began. The comment is then built from every event in that span, plus the day before it, but nothing an earlier report already covered. Events are counted as they are read, so even a day of brute force with hundreds of thousands of attempts uses little memory. A report that still cannot be sent `pending_max_age` after `max_wait` (for example because the daily limit is used up) is dropped.
 - **Restarts:** the honeypot's counts are rebuilt from the database at startup, so a restart does not reset them. Addresses already reported stay in cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot caps concurrent connections at 64 and drops new ones beyond that, to stay safe under floods.
-- **AbuseIPDB limits:**
-  - A daily-limit `429` pauses sending until AbuseIPDB's reset time, and queued reports are kept.
+- **AbuseIPDB limits:** before every report, the bot checks two counts and sends nothing if either is used up:
+  - its own budget (`max_reports_per_day`, counted in the database so restarts don't reset it);
+  - your account's remaining quota, which AbuseIPDB sends with every response. This also covers other tools that use the same key.
+
+  Lookups are checked the same way (`max_checks_per_day` and the account's lookup quota). Both daily counts reset at 00:00 UTC, like AbuseIPDB's.
+  - If AbuseIPDB still answers with a daily-limit `429`, sending pauses until its reset time, and queued reports are kept.
   - A "reported in the last 15 minutes" `429` is recorded as *skipped*.
   - Server errors are retried with backoff, up to 5 times.
   - A rejected API key pauses sending for an hour and shows a banner on the dashboard.

@@ -21,6 +21,7 @@ import (
 
 type fakeAPI struct {
 	mu      sync.Mutex
+	calls   int // Report calls, successful or not
 	reports []string
 	times   []time.Time
 	err     error
@@ -30,6 +31,7 @@ type fakeAPI struct {
 func (f *fakeAPI) Report(_ context.Context, ip string, cats []int, comment string, ts time.Time) (*abuseipdb.ReportResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -317,5 +319,82 @@ func TestExpiresAfterMaxWaitPlusPendingAge(t *testing.T) {
 	_ = r.ProcessDue(context.Background())
 	if reps, _ := st.ReportsForIP(context.Background(), attacker); reps[0].Status != store.StatusExpired {
 		t.Fatalf("status = %s, want expired", reps[0].Status)
+	}
+}
+
+// When AbuseIPDB's own count (from the last response's headers) says the
+// account has no reports left, nothing is sent, not even a request, until
+// the reset; the report waits in the queue. This holds across a restart,
+// because the count is stored.
+func TestNoReportWhenAccountLimitReached(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	ctx := context.Background()
+	reset := clk.now().Add(10 * time.Hour)
+	if err := st.SaveQuota(ctx, abuseipdb.EndpointReport,
+		abuseipdb.Quota{Limit: 3000, Remaining: 0, ResetAt: reset}, clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	trigger(t, r, st, clk, "ssh", 18, 22)
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(ctx)
+	if api.calls != 0 {
+		t.Fatalf("made %d report requests with no quota left", api.calls)
+	}
+	if s := r.Status(); !s.PausedUntil.Equal(reset) || s.PauseReason == "" {
+		t.Fatalf("status = %+v, want paused until %v", s, reset)
+	}
+
+	// A restart forgets the in-memory pause, but the stored count still stops it.
+	r2 := &Reporter{Store: st, API: api, Cfg: r.Cfg, Logger: r.Logger, Now: clk.now}
+	r2.Init()
+	clk.add(time.Hour)
+	_ = r2.ProcessDue(ctx)
+	if api.calls != 0 {
+		t.Fatal("reported after a restart with no quota left")
+	}
+	if reps, _ := st.ReportsForIP(ctx, attacker); reps[0].Status != store.StatusPending {
+		t.Fatalf("queued report was dropped: %+v", reps[0])
+	}
+
+	// After AbuseIPDB's reset the stored count is stale, and the report goes out.
+	clk.t = reset.Add(time.Second)
+	_ = r2.ProcessDue(ctx)
+	if len(api.reports) != 1 {
+		t.Fatalf("not sent after the reset: calls=%d", api.calls)
+	}
+}
+
+// Some quota left: reports go out normally.
+func TestReportsWhileAccountQuotaRemains(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	ctx := context.Background()
+	_ = st.SaveQuota(ctx, abuseipdb.EndpointReport,
+		abuseipdb.Quota{Limit: 3000, Remaining: 1, ResetAt: clk.now().Add(time.Hour)}, clk.now())
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(ctx)
+	if len(api.reports) != 1 {
+		t.Fatalf("reports = %v", api.reports)
+	}
+}
+
+// Lookups respect AbuseIPDB's own count too, and never use more than is left.
+func TestNoLookupsWhenAccountLimitReached(t *testing.T) {
+	r, st, api, clk := setup(t, true) // dry run: reports are recorded, then looked up
+	ctx := context.Background()
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(ctx)
+	reset := clk.now().Add(5 * time.Hour)
+	_ = st.SaveQuota(ctx, abuseipdb.EndpointCheck, abuseipdb.Quota{Limit: 1000, Remaining: 0, ResetAt: reset}, clk.now())
+	if err := r.EnrichOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if api.checks != 0 || !r.Status().ChecksPausedTill.Equal(reset) {
+		t.Fatalf("checks=%d status=%+v", api.checks, r.Status())
+	}
+	clk.t = reset.Add(time.Minute)
+	if err := r.EnrichOnce(ctx); err != nil || api.checks != 1 {
+		t.Fatalf("no lookup after the reset: checks=%d err=%v", api.checks, err)
 	}
 }

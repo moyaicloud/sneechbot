@@ -162,21 +162,41 @@ func verify(cfgPath string, testReport bool) error {
 		return nil
 	}
 	c := abuseipdb.New(cfg.AbuseIPDB.APIKey, cfg.AbuseIPDB.BaseURL)
-	var quota abuseipdb.Quota
-	c.OnQuota = func(_ string, q abuseipdb.Quota) { quota = q }
+	quotas := map[string]abuseipdb.Quota{}
+	c.OnQuota = func(endpoint string, q abuseipdb.Quota) { quotas[endpoint] = q }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := c.Check(ctx, "127.0.0.1", 1); err != nil {
 		return fmt.Errorf("api: %w", err)
 	}
 	fmt.Println("api:    key accepted")
-	if quota.Limit > 0 {
-		fmt.Printf("quota:  %d of %d lookups left today\n", quota.Remaining, quota.Limit)
-	}
+	printQuota(quotas, abuseipdb.EndpointCheck, "lookups", cfg.AbuseIPDB.MaxChecksPerDay, "max_checks_per_day")
 	if !testReport {
 		return nil
 	}
-	return verifyReport(ctx, c)
+	err = verifyReport(ctx, c)
+	printQuota(quotas, abuseipdb.EndpointReport, "reports", cfg.AbuseIPDB.MaxReportsPerDay, "max_reports_per_day")
+	return err
+}
+
+// printQuota shows AbuseIPDB's daily limit for an endpoint next to the
+// bot's own budget, which stops the bot first when it is lower.
+func printQuota(quotas map[string]abuseipdb.Quota, endpoint, noun string, budget int, key string) {
+	q, ok := quotas[endpoint]
+	if !ok || q.Limit <= 0 {
+		return
+	}
+	fmt.Printf("quota:  %d of %d %s left today on this AbuseIPDB account", q.Remaining, q.Limit, noun)
+	if !q.ResetAt.IsZero() {
+		fmt.Printf(" (resets %s)", q.ResetAt.UTC().Format("15:04 UTC"))
+	}
+	fmt.Println()
+	switch {
+	case budget < q.Limit:
+		fmt.Printf("        the bot stops at %d a day (%s)\n", budget, key)
+	case budget > q.Limit:
+		fmt.Printf("        %s is %d, above the account's %d: AbuseIPDB's limit applies\n", key, budget, q.Limit)
+	}
 }
 
 // reportTestIP is the address AbuseIPDB documents for testing: "Reporting

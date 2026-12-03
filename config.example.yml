@@ -22,7 +22,9 @@ abuseipdb:
   quiet_period: 1h
   max_wait: 24h
   pending_max_age: 24h     # drop a report still unsent this long after max_wait (e.g. limits)
-  max_reports_per_day: 950 # stay under the free tier's 1,000 reports/day
+  max_reports_per_day: 950 # the bot's own cap, under the free tier's 1,000 reports/day.
+                           # `abusebot verify report` shows your account's real limit
+                           # (e.g. 3,000 with a verified webmaster account).
 
   enrich: true             # look reported IPs up (country, ISP, score) for the dashboard
   enrich_ttl: 24h          # re-check an IP at most once per TTL

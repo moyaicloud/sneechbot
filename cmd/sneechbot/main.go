@@ -1,4 +1,4 @@
-// Command abusebot detects abusive IP addresses (SSH brute force, fail2ban
+// Command sneechbot detects abusive IP addresses (SSH brute force, fail2ban
 // bans, honeypot hits), reports them to AbuseIPDB and serves a dashboard.
 package main
 
@@ -17,20 +17,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/app"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/app"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 var version = "dev"
 
-const usage = `abusebot - automatic AbuseIPDB reporter with a web dashboard
+const usage = `sneechbot - automatic AbuseIPDB reporter with a web dashboard
 
 Usage:
-  abusebot [-config FILE] [command]
+  sneechbot [-config FILE] [command]
 
 Commands:
   run           start the bot (default)
@@ -46,12 +46,12 @@ Flags:
 `
 
 func main() {
-	fs := flag.NewFlagSet("abusebot", flag.ExitOnError)
-	defCfg := os.Getenv("ABUSEBOT_CONFIG")
+	fs := flag.NewFlagSet("sneechbot", flag.ExitOnError)
+	defCfg := os.Getenv("SNEECHBOT_CONFIG")
 	if defCfg == "" {
-		defCfg = "/etc/abusebot/config.yml"
+		defCfg = "/etc/sneechbot/config.yml"
 	}
-	cfgPath := fs.String("config", defCfg, "path to the config file (env ABUSEBOT_CONFIG)")
+	cfgPath := fs.String("config", defCfg, "path to the config file (env SNEECHBOT_CONFIG)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
@@ -73,25 +73,25 @@ func main() {
 		case fs.NArg() == 2 && fs.Arg(1) == "report":
 			err = verify(*cfgPath, true)
 		default:
-			err = errors.New("usage: abusebot verify [report]")
+			err = errors.New("usage: sneechbot verify [report]")
 		}
 	case "check":
 		if fs.NArg() != 2 {
-			err = errors.New("usage: abusebot check IP")
+			err = errors.New("usage: sneechbot check IP")
 			break
 		}
 		err = check(*cfgPath, fs.Arg(1))
 	case "healthcheck":
 		err = healthcheck(*cfgPath)
 	case "version":
-		fmt.Println("abusebot", version)
+		fmt.Println("sneechbot", version)
 	case "help", "-h", "--help":
 		fs.Usage()
 	default:
-		err = fmt.Errorf("unknown command %q (try: abusebot help)", cmd)
+		err = fmt.Errorf("unknown command %q (try: sneechbot help)", cmd)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "abusebot:", err)
+		fmt.Fprintln(os.Stderr, "sneechbot:", err)
 		os.Exit(1)
 	}
 }
@@ -213,7 +213,7 @@ func verifyReport(ctx context.Context, c *abuseipdb.Client) error {
 		{Time: now.Add(-2 * time.Minute), Source: event.SourceSSH, Kind: event.KindInvalidUser, Username: "test"},
 		{Time: now.Add(-time.Minute), Source: event.SourceSSH, Kind: event.KindAuthFail},
 	}
-	comment := reporter.BuildComment(sample, reporter.CommentOptions{Suffix: "abusebot verify: test report for AbuseIPDB's test address."})
+	comment := reporter.BuildComment(sample, reporter.CommentOptions{Suffix: "sneechbot verify: test report for AbuseIPDB's test address."})
 	_, err := c.Report(ctx, reportTestIP, []int{18, 22}, comment, sample[0].Time)
 	switch {
 	case err == nil:

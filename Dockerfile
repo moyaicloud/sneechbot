@@ -8,25 +8,25 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/abusebot ./cmd/abusebot \
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/sneechbot ./cmd/sneechbot \
  # Lets the non-root process bind honeypot ports below 1024 (e.g. 23).
- && setcap cap_net_bind_service=+ep /out/abusebot \
+ && setcap cap_net_bind_service=+ep /out/sneechbot \
  && mkdir -p /out/state
 
 # ---- export: `docker build --target export --output bin .` drops the binary
 # into ./bin without installing Go (for the systemd install). ----
 FROM scratch AS export
-COPY --from=build /out/abusebot /abusebot
+COPY --from=build /out/sneechbot /sneechbot
 
 # ---- runtime: ~20 MB, no shell, runs as an unprivileged user ----
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=build /out/abusebot /usr/local/bin/abusebot
+COPY --from=build /out/sneechbot /usr/local/bin/sneechbot
 # Owned by the runtime user so a fresh named volume mounted here is writable.
-COPY --from=build --chown=65532:65532 /out/state /var/lib/abusebot
+COPY --from=build --chown=65532:65532 /out/state /var/lib/sneechbot
 ENV GOMEMLIMIT=96MiB \
-    ABUSEBOT_CONFIG=/etc/abusebot/config.yml
+    SNEECHBOT_CONFIG=/etc/sneechbot/config.yml
 USER 65532:65532
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["/usr/local/bin/abusebot", "healthcheck"]
-ENTRYPOINT ["/usr/local/bin/abusebot"]
+  CMD ["/usr/local/bin/sneechbot", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/sneechbot"]
 CMD ["run"]

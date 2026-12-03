@@ -8,9 +8,9 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/tail"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/tail"
 )
 
 // f2bBan matches e.g.

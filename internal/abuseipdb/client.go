@@ -175,7 +175,7 @@ func (c *Client) Check(ctx context.Context, ip string, maxAgeDays int) (*CheckRe
 func (c *Client) do(req *http.Request, endpoint string, out any) error {
 	req.Header.Set("Key", c.key)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "abusebot/1")
+	req.Header.Set("User-Agent", "sneechbot/1")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err

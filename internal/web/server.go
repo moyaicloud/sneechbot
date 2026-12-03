@@ -20,12 +20,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/ports"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/ports"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 //go:embed templates/*.html
@@ -101,7 +101,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	if r.URL.Path != "/healthz" && !s.authorized(r) {
-		h.Set("WWW-Authenticate", `Basic realm="abusebot", charset="UTF-8"`)
+		h.Set("WWW-Authenticate", `Basic realm="sneechbot", charset="UTF-8"`)
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
@@ -145,7 +145,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	// before anything is served.
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("dashboard cannot listen on %s: %w (choose another port with web.listen or ABUSEBOT_WEB_PORT)", addr, err)
+		return fmt.Errorf("dashboard cannot listen on %s: %w (choose another port with web.listen or SNEECHBOT_WEB_PORT)", addr, err)
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
@@ -546,7 +546,7 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 {
-		s.fail(w, r, http.StatusNotFound, "abusebot has not seen "+ip+".")
+		s.fail(w, r, http.StatusNotFound, "sneechbot has not seen "+ip+".")
 		return
 	}
 	if len(p.Reports) == 0 {

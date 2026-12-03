@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/tail"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/tail"
 )
 
 // ufwBlock is the prefix UFW gives the kernel log line of a blocked packet:

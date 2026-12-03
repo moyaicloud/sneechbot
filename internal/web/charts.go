@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 // Charts are rendered server-side as inline SVG: no chart library, no CDN,

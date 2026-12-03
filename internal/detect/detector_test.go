@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
 var t0 = time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)

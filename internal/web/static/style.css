@@ -1,4 +1,4 @@
-/* abusebot dashboard. Color roles follow a validated data-viz palette:
+/* sneechbot dashboard. Color roles follow a validated data-viz palette:
    series slots 1-4 (ssh, fail2ban, honeypot, ufw) pass the adjacent CVD and
    contrast checks on both surfaces (they are only ever used as stacked bars,
    never all-pairs); light-mode orange/aqua/yellow sit under 3:1, so every

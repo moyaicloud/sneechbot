@@ -1,9 +1,9 @@
-# abusebot configuration. Copy to /etc/abusebot/config.yml (systemd) or
+# sneechbot configuration. Copy to /etc/sneechbot/config.yml (systemd) or
 # ./config.yml next to docker-compose.yml, then edit.
 #
 # Secrets do not need to live here; the environment wins:
 #   ABUSEIPDB_API_KEY       your AbuseIPDB v2 key (https://www.abuseipdb.com/account/api)
-#   ABUSEBOT_WEB_PASSWORD   dashboard password (required if the dashboard is not on 127.0.0.1)
+#   SNEECHBOT_WEB_PASSWORD   dashboard password (required if the dashboard is not on 127.0.0.1)
 #
 # Every setting below shows its default. Delete what you do not change.
 
@@ -23,7 +23,7 @@ abuseipdb:
   max_wait: 24h
   pending_max_age: 24h     # drop a report still unsent this long after max_wait (e.g. limits)
   max_reports_per_day: 950 # the bot's own cap, under the free tier's 1,000 reports/day.
-                           # `abusebot verify report` shows your account's real limit
+                           # `sneechbot verify report` shows your account's real limit
                            # (e.g. 3,000 with a verified webmaster account).
 
   enrich: true             # look reported IPs up (country, ISP, score) for the dashboard
@@ -31,7 +31,7 @@ abuseipdb:
   max_checks_per_day: 950  # stay under the free tier's 1,000 checks/day
   check_max_age_days: 90
 
-  comment_suffix: "Automated report by abusebot."
+  comment_suffix: "Automatically reported by sneechbot."
   # Strings that must never appear in a public report (replaced with
   # [redacted]). The machine's hostname and interface addresses are added
   # automatically. On cloud VMs behind NAT (AWS, GCP, Azure) the public IP is
@@ -136,18 +136,18 @@ sources:
 web:
   enabled: true
   # Address and port of the dashboard. Change 8080 to use another port, or
-  # set ABUSEBOT_WEB_PORT=9090 in the environment (.env), which keeps the
-  # address and replaces only the port; ABUSEBOT_WEB_LISTEN replaces both.
+  # set SNEECHBOT_WEB_PORT=9090 in the environment (.env), which keeps the
+  # address and replaces only the port; SNEECHBOT_WEB_LISTEN replaces both.
   # Keep it on localhost and put a reverse proxy (with TLS) in front, or set
   # a password before listening on a public address. It must not be one of
   # the honeypot ports.
   listen: 127.0.0.1:8080
   username: admin
-  # password: ""           # prefer ABUSEBOT_WEB_PASSWORD
+  # password: ""           # prefer SNEECHBOT_WEB_PASSWORD
   refresh_seconds: 30      # dashboard auto-refresh; 0 = off
 
 storage:
-  path: /var/lib/abusebot/abusebot.db
+  path: /var/lib/sneechbot/sneechbot.db
   retention_days: 90         # raw events
   report_retention_days: 365 # sent reports
 

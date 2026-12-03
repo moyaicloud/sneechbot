@@ -1,4 +1,4 @@
-// Package config loads and validates the abusebot YAML configuration.
+// Package config loads and validates the sneechbot YAML configuration.
 package config
 
 import (
@@ -210,7 +210,7 @@ func Default() *Config {
 			EnrichTTL:        Duration(24 * time.Hour),
 			MaxChecksPerDay:  950,
 			CheckMaxAgeDays:  90,
-			CommentSuffix:    "Automated report by abusebot.",
+			CommentSuffix:    "Automatically reported by sneechbot.",
 		},
 		Sources: Sources{
 			SSH: SSH{
@@ -279,7 +279,7 @@ func Default() *Config {
 			RefreshSeconds: 30,
 		},
 		Storage: Storage{
-			Path:                "/var/lib/abusebot/abusebot.db",
+			Path:                "/var/lib/sneechbot/sneechbot.db",
 			RetentionDays:       90,
 			ReportRetentionDays: 365,
 		},
@@ -312,19 +312,19 @@ func (c *Config) ApplyEnv() {
 	if v := os.Getenv("ABUSEIPDB_API_KEY"); v != "" {
 		c.AbuseIPDB.APIKey = v
 	}
-	if v := os.Getenv("ABUSEBOT_WEB_PASSWORD"); v != "" {
+	if v := os.Getenv("SNEECHBOT_WEB_PASSWORD"); v != "" {
 		c.Web.Password = v
 	}
-	if v := os.Getenv("ABUSEBOT_WEB_USERNAME"); v != "" {
+	if v := os.Getenv("SNEECHBOT_WEB_USERNAME"); v != "" {
 		c.Web.Username = v
 	}
-	if v := os.Getenv("ABUSEBOT_DRY_RUN"); v == "1" || strings.EqualFold(v, "true") {
+	if v := os.Getenv("SNEECHBOT_DRY_RUN"); v == "1" || strings.EqualFold(v, "true") {
 		c.AbuseIPDB.DryRun = true
 	}
-	if v := strings.TrimSpace(os.Getenv("ABUSEBOT_WEB_LISTEN")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("SNEECHBOT_WEB_LISTEN")); v != "" {
 		c.Web.Listen = v
 	}
-	if v := strings.TrimSpace(os.Getenv("ABUSEBOT_WEB_PORT")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("SNEECHBOT_WEB_PORT")); v != "" {
 		c.Web.Listen = WithPort(c.Web.Listen, v)
 	}
 }
@@ -535,9 +535,9 @@ func (c *Config) Validate() error {
 		if _, _, err := net.SplitHostPort(w.Listen); err != nil {
 			add("web.listen %q: %v (expected host:port, e.g. 127.0.0.1:8080)", w.Listen, err)
 		} else if port == 0 {
-			add("web.listen %q: the port must be a number from 1 to 65535 (set web.listen or ABUSEBOT_WEB_PORT)", w.Listen)
+			add("web.listen %q: the port must be a number from 1 to 65535 (set web.listen or SNEECHBOT_WEB_PORT)", w.Listen)
 		} else if !IsLoopbackListen(w.Listen) && w.Password == "" {
-			add("web.listen %q is reachable from the network; set ABUSEBOT_WEB_PASSWORD (or web.password), or listen on 127.0.0.1", w.Listen)
+			add("web.listen %q is reachable from the network; set SNEECHBOT_WEB_PASSWORD (or web.password), or listen on 127.0.0.1", w.Listen)
 		}
 		if w.Password != "" && w.Username == "" {
 			add("web.username is required when a password is set")

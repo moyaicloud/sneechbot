@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
 const ufwSYN = "[UFW BLOCK] IN=enp0s4 OUT= MAC=9e:dc:87:e0:50:7a:12:47:d1:9f:da:34:08:00 SRC=198.51.100.8 DST=203.0.113.5 " +

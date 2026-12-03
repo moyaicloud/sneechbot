@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/detect"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/detect"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 const (

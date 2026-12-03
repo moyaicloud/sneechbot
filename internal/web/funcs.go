@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/ports"
-	"github.com/moyaicloud/abusedbip-bot/internal/sources"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/ports"
+	"github.com/moyaicloud/sneechbot/internal/sources"
 )
 
 func (s *Server) funcs() template.FuncMap {

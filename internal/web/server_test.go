@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 var now = time.Date(2026, 12, 3, 14, 30, 0, 0, time.UTC)
@@ -149,7 +149,7 @@ func TestListenPortInUse(t *testing.T) {
 	}
 	defer ln.Close()
 	err = s.ListenAndServe(context.Background(), ln.Addr().String())
-	if err == nil || !strings.Contains(err.Error(), "ABUSEBOT_WEB_PORT") || !strings.Contains(err.Error(), ln.Addr().String()) {
+	if err == nil || !strings.Contains(err.Error(), "SNEECHBOT_WEB_PORT") || !strings.Contains(err.Error(), ln.Addr().String()) {
 		t.Fatalf("err = %v", err)
 	}
 }

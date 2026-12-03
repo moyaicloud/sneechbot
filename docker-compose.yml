@@ -1,17 +1,17 @@
-# abusebot with Docker Compose.
+# sneechbot with Docker Compose.
 #
 #   cp config.example.yml config.yml   # edit it
 #   cp .env.example .env               # add your AbuseIPDB key
 #   docker compose up -d --build
 #
 # The dashboard is then on http://127.0.0.1:8080 on the host. To use another
-# port, set ABUSEBOT_WEB_PORT in .env (or web.listen in config.yml).
+# port, set SNEECHBOT_WEB_PORT in .env (or web.listen in config.yml).
 
 services:
-  abusebot:
+  sneechbot:
     build: .
-    image: abusebot:latest
-    container_name: abusebot
+    image: sneechbot:latest
+    container_name: sneechbot
     restart: unless-stopped
 
     # Host networking is required: with Docker's bridge network the honeypot
@@ -24,12 +24,12 @@ services:
       GOMEMLIMIT: 96MiB
 
     volumes:
-      - ./config.yml:/etc/abusebot/config.yml:ro
+      - ./config.yml:/etc/sneechbot/config.yml:ro
       # Mount the whole directory, not single files: a file bind mount pins
       # the inode, so the bot would keep reading the old file after logrotate.
       # Same path inside and out, so one config works for Docker and systemd.
       - /var/log:/var/log:ro
-      - abusebot-data:/var/lib/abusebot
+      - sneechbot-data:/var/lib/sneechbot
 
     # auth.log and fail2ban.log are readable by group "adm" (GID 4 on
     # Debian/Ubuntu). Check with: stat -c '%g %n' /var/log/auth.log
@@ -49,4 +49,4 @@ services:
         max-file: "3"
 
 volumes:
-  abusebot-data:
+  sneechbot-data:

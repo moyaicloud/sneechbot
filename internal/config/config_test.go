@@ -41,7 +41,7 @@ func TestExampleConfigIsValid(t *testing.T) {
 
 func TestEnvOverrides(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "from-env")
-	t.Setenv("ABUSEBOT_WEB_PASSWORD", "pw")
+	t.Setenv("SNEECHBOT_WEB_PASSWORD", "pw")
 	c, err := Load(write(t, "web:\n  listen: 0.0.0.0:8080\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestEnvOverrides(t *testing.T) {
 
 func TestValidationErrors(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "")
-	t.Setenv("ABUSEBOT_WEB_PASSWORD", "")
+	t.Setenv("SNEECHBOT_WEB_PASSWORD", "")
 	cases := map[string]string{
 		"no key":         "{}",
 		"short cooldown": "abuseipdb: {dry_run: true, report_cooldown: 5m}",
@@ -142,7 +142,7 @@ func TestHoneypotDefaultsAndOldThreshold(t *testing.T) {
 
 func TestWebPortEnv(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "")
-	t.Setenv("ABUSEBOT_WEB_PASSWORD", "")
+	t.Setenv("SNEECHBOT_WEB_PASSWORD", "")
 	for _, tc := range []struct{ file, listenEnv, portEnv, want string }{
 		{"", "", "9090", "127.0.0.1:9090"},
 		{"web: {listen: '[::1]:8080'}", "", "9443", "[::1]:9443"},
@@ -151,8 +151,8 @@ func TestWebPortEnv(t *testing.T) {
 		{"", "127.0.0.2:7000", "7001", "127.0.0.2:7001"}, // the port wins over the full address
 		{"web: {listen: '127.0.0.1:8088'}", "", "", "127.0.0.1:8088"},
 	} {
-		t.Setenv("ABUSEBOT_WEB_LISTEN", tc.listenEnv)
-		t.Setenv("ABUSEBOT_WEB_PORT", tc.portEnv)
+		t.Setenv("SNEECHBOT_WEB_LISTEN", tc.listenEnv)
+		t.Setenv("SNEECHBOT_WEB_PORT", tc.portEnv)
 		c, err := Load(write(t, "abuseipdb: {dry_run: true}\n"+tc.file+"\n"))
 		if err != nil {
 			t.Fatalf("%+v: %v", tc, err)
@@ -162,14 +162,14 @@ func TestWebPortEnv(t *testing.T) {
 		}
 	}
 
-	t.Setenv("ABUSEBOT_WEB_LISTEN", "")
-	t.Setenv("ABUSEBOT_WEB_PORT", "dashboard")
-	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil || !strings.Contains(err.Error(), "ABUSEBOT_WEB_PORT") {
+	t.Setenv("SNEECHBOT_WEB_LISTEN", "")
+	t.Setenv("SNEECHBOT_WEB_PORT", "dashboard")
+	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil || !strings.Contains(err.Error(), "SNEECHBOT_WEB_PORT") {
 		t.Fatalf("bad port from env: err = %v", err)
 	}
 	// Moving the dashboard to a public address still needs a password.
-	t.Setenv("ABUSEBOT_WEB_PORT", "")
-	t.Setenv("ABUSEBOT_WEB_LISTEN", "0.0.0.0:9090")
+	t.Setenv("SNEECHBOT_WEB_PORT", "")
+	t.Setenv("SNEECHBOT_WEB_LISTEN", "0.0.0.0:9090")
 	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil {
 		t.Fatal("public dashboard without a password was accepted")
 	}

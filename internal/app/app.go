@@ -14,14 +14,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/detect"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/sources"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
-	"github.com/moyaicloud/abusedbip-bot/internal/web"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/detect"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/sources"
+	"github.com/moyaicloud/sneechbot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/web"
 )
 
 // App is a running bot.
@@ -234,7 +234,7 @@ func (a *App) logStartup() {
 	if c.AbuseIPDB.DryRun {
 		mode = "dry run (nothing is sent to AbuseIPDB)"
 	}
-	a.Log.Info("abusebot started", "version", a.Version, "mode", mode,
+	a.Log.Info("sneechbot started", "version", a.Version, "mode", mode,
 		"ssh", c.Sources.SSH.Enabled, "fail2ban", c.Sources.Fail2ban.Enabled, "ufw", c.Sources.UFW.Enabled,
 		"honeypot_ports", len(c.Sources.Honeypot.Ports)*boolInt(c.Sources.Honeypot.Enabled),
 		"db", c.Storage.Path)

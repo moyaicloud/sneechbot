@@ -1,4 +1,4 @@
-module github.com/moyaicloud/abusedbip-bot
+module github.com/moyaicloud/sneechbot
 
 go 1.26.0
 

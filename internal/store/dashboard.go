@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 )
 
 // Overview holds the headline numbers for the dashboard.

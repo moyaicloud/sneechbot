@@ -1,20 +1,20 @@
 [Unit]
-Description=abusebot - automatic AbuseIPDB reporter
+Description=sneechbot - automatic AbuseIPDB reporter
 Documentation=https://www.abuseipdb.com/
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=abusebot
-Group=abusebot
+User=sneechbot
+Group=sneechbot
 # adm: read /var/log/auth.log and /var/log/fail2ban.log (Debian/Ubuntu).
 # systemd-journal: read the journal when sources.ssh.mode is journald.
 SupplementaryGroups=adm systemd-journal
-ExecStart=/usr/local/bin/abusebot -config /etc/abusebot/config.yml run
-EnvironmentFile=-/etc/abusebot/abusebot.env
+ExecStart=/usr/local/bin/sneechbot -config /etc/sneechbot/config.yml run
+EnvironmentFile=-/etc/sneechbot/sneechbot.env
 Environment=GOMEMLIMIT=96MiB
-StateDirectory=abusebot
+StateDirectory=sneechbot
 StateDirectoryMode=0750
 Restart=on-failure
 RestartSec=5s

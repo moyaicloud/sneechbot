@@ -1,4 +1,4 @@
-// abusebot dashboard: chart tooltips and a gentle auto-refresh.
+// sneechbot dashboard: chart tooltips and a gentle auto-refresh.
 // Everything is read from data attributes and written with textContent, so
 // nothing here ever interprets page data as HTML.
 (function () {

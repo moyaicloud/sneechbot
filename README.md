@@ -104,6 +104,16 @@ Notes:
 - The container runs as a non-root user in group 4 (`adm`), which can read `auth.log` and `fail2ban.log` on Debian and Ubuntu. If your logs use another group, change `group_add`.
 - Docker can only read **log files**. On journald-only systems, either install `rsyslog` so `/var/log/auth.log` exists, or rely on the fail2ban source (fail2ban reads the journal itself), or use Option B.
 
+**Updating.** In the project folder, run the two commands below. If you use the Cloudflare Tunnel, add `--profile tunnel` to the second. Your `config.yml`, `.env` and data volume are kept.
+
+```bash
+git pull
+```
+
+```bash
+docker compose up -d --build
+```
+
 ### Option B: systemd (no Docker)
 
 You need `make` and `git`, which minimal server images often lack:
@@ -176,6 +186,24 @@ journalctl -u sneechbot -f
 ```
 
 The unit runs as the unprivileged `sneechbot` user with a hardened sandbox, 256 MB memory and half a CPU. It can read `/var/log` through the `adm` group and the journal through `systemd-journal`. On journald-only systems set `sources.ssh.mode: journald`.
+
+**Updating.** In the project folder, pull the new code, build it as your normal user, then install it:
+
+```bash
+git pull
+```
+
+```bash
+make build
+```
+
+```bash
+sudo make install
+```
+
+`make install` never overwrites `/etc/sneechbot/config.yml` or `sneechbot.env`, and the database in `/var/lib/sneechbot` is untouched. If sneechbot is running, it restarts on the new version. Check with `systemctl status sneechbot`.
+
+For both options: because your config is kept, a setting added in a newer version uses its default until you add it to `config.yml`. `config.example.yml` lists every setting.
 
 ### Check your setup
 

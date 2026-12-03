@@ -190,6 +190,15 @@ func TestHoneypot(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = h.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
+	// As if the firewall source had seen this port blocked; a connection
+	// that gets through must clear it.
+	defer func() {
+		for _, st := range h.Health.Snapshot() {
+			if st.Name == PortHealthName(port) && !st.OK {
+				t.Errorf("port still flagged after a connection got through: %+v", st)
+			}
+		}
+	}()
 
 	var conn net.Conn
 	var err error
@@ -202,6 +211,7 @@ func TestHoneypot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.Health.Set(PortHealthName(port), false, "the firewall blocks this port")
 	buf := make([]byte, 64)
 	n, _ := conn.Read(buf)
 	if string(buf[:n]) != "login: " {

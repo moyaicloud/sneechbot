@@ -143,7 +143,11 @@ func TestUFWJournaldMode(t *testing.T) {
 func TestUFWRetransmitWindow(t *testing.T) {
 	now := time.Date(2026, 12, 3, 19, 0, 0, 0, time.UTC)
 	u := &UFW{recent: map[ufwKey]time.Time{}}
-	ev, _ := ParseUFWLine(ufwSYN, &config.UFW{IncludeUDP: true})
+	cfg := config.Default().Sources.UFW
+	ev, ok := ParseUFWLine(ufwSYN, &cfg)
+	if !ok {
+		t.Fatal("fixture not parsed")
+	}
 	ev.Time = now
 	if u.retransmit(ev) {
 		t.Fatal("first attempt treated as a retransmit")
@@ -169,4 +173,54 @@ func (m memOffsets) GetKV(_ context.Context, key string) (string, bool, error) {
 func (m memOffsets) SetKV(_ context.Context, key, value string) error {
 	m[key] = value
 	return nil
+}
+
+// Plain iptables or nftables: the same kernel fields after your own prefix.
+func TestParseCustomLogPrefix(t *testing.T) {
+	nft := "Dec  3 21:40:02 web1 kernel: [9.1] FW-DROP: IN=eth0 OUT= MAC=aa SRC=198.51.100.8 DST=203.0.113.5 LEN=60 " +
+		"TOS=0x00 PREC=0x00 TTL=52 ID=1 DF PROTO=TCP SPT=40000 DPT=3389 WINDOW=64240 RES=0x00 SYN URGP=0"
+	cfg := config.Default().Sources.UFW
+	if _, ok := ParseUFWLine(nft, &cfg); ok {
+		t.Fatal("a non-UFW prefix was parsed without being configured")
+	}
+	cfg.LogPrefixes = append(cfg.LogPrefixes, "FW-DROP:")
+	if ev, ok := ParseUFWLine(nft, &cfg); !ok || ev.Port != 3389 {
+		t.Fatalf("custom prefix: ok=%v event=%+v", ok, ev)
+	}
+	if ev, ok := ParseUFWLine(ufwSYN, &cfg); !ok || ev.Port != 24521 {
+		t.Fatal("the UFW prefix stopped working next to a custom one")
+	}
+}
+
+// A block on a honeypot port means the firewall hides the honeypot.
+func TestUFWFlagsBlockedDecoyPort(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "ufw.log")
+	line := strings.Replace(ufwSYN, "DPT=24521", "DPT=2222", 1)
+	if err := os.WriteFile(log, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Sources.UFW
+	cfg.Path, cfg.FromStart = log, true
+	out := make(chan event.Event, 4)
+	h := event.NewHealth()
+	h.Set(PortHealthName(2222), true, "listening on :2222")
+	u := &UFW{Cfg: &cfg, Out: out, Health: h, Offsets: memOffsets{}, Now: time.Now,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DecoyPorts: map[int]bool{2222: true}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = u.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	if got := collect(out, 1, 3*time.Second); len(got) != 1 {
+		t.Fatal("block on the decoy port was not counted")
+	}
+	for _, st := range h.Snapshot() {
+		if st.Name == PortHealthName(2222) {
+			if st.OK || !strings.Contains(st.Message, "sudo ufw allow 2222/tcp") {
+				t.Fatalf("decoy port health = %+v", st)
+			}
+			return
+		}
+	}
+	t.Fatal("decoy port missing from health")
 }

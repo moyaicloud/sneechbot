@@ -108,6 +108,10 @@ type UFW struct {
 	// RetentionDays keeps firewall events shorter than other events: a
 	// busy firewall logs far more.
 	RetentionDays int `yaml:"retention_days"`
+	// LogPrefixes are the kernel log prefixes of blocked packets. UFW uses
+	// "[UFW BLOCK]"; add the prefix of your own iptables LOG rule or
+	// nftables `log prefix` to read those too.
+	LogPrefixes []string `yaml:"log_prefixes"`
 }
 
 // SSH configures the sshd log source.
@@ -246,6 +250,7 @@ func Default() *Config {
 				Categories:    []int{14}, // Port Scan
 				IncludeUDP:    true,
 				RetentionDays: 14,
+				LogPrefixes:   []string{"[UFW BLOCK]"},
 			},
 			Honeypot: Honeypot{
 				Enabled: true,
@@ -458,6 +463,14 @@ func (c *Config) Validate() error {
 		}
 		if u.RetentionDays < 1 || time.Duration(u.RetentionDays)*24*time.Hour <= u.Window.D() {
 			add("sources.ufw.retention_days must be at least 1 and longer than sources.ufw.window")
+		}
+		if len(u.LogPrefixes) == 0 {
+			add("sources.ufw.log_prefixes is empty")
+		}
+		for _, p := range u.LogPrefixes {
+			if strings.TrimSpace(p) == "" {
+				add("sources.ufw.log_prefixes: empty prefix")
+			}
 		}
 		for _, p := range u.IgnorePorts {
 			if p < 1 || p > 65535 {

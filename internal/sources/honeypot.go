@@ -148,6 +148,9 @@ func (h *Honeypot) record(conn net.Conn, p config.HoneypotPort, name, kind, deta
 		Categories: HoneypotCategories(p, kind),
 	}
 	sent := event.Emit(h.Out, ev)
+	// A connection got through, so the port is reachable (again): clear a
+	// "firewall blocks this port" warning from the firewall source.
+	h.Health.Set(name, true, "listening; connections arrive")
 	h.Health.Seen(name, ev.Time, !sent)
 	h.Health.Seen(event.SourceHoneypot, ev.Time, !sent)
 }

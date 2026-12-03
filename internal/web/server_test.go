@@ -203,6 +203,36 @@ func TestFirewallOnDashboard(t *testing.T) {
 	}
 }
 
+func TestCloudflareExposureBanner(t *testing.T) {
+	const banner = "Open to the internet"
+	request := func(s *Server, hdr map[string]string, auth ...string) string {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		if len(auth) == 2 {
+			req.SetBasicAuth(auth[0], auth[1])
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec.Body.String()
+	}
+	open, _ := newServer(t, "")
+	if body := request(open, nil); strings.Contains(body, banner) {
+		t.Error("banner shown for a direct request")
+	}
+	if body := request(open, map[string]string{"Cf-Ray": "8f1a2b3c4d5e6f70-VIE", "Cf-Connecting-Ip": "198.51.100.7"}); !strings.Contains(body, banner) {
+		t.Error("no banner for an unprotected request through Cloudflare")
+	}
+	if body := request(open, map[string]string{"Cf-Ray": "8f1a2b3c4d5e6f70-VIE", "Cf-Access-Jwt-Assertion": "eyJ.x.y"}); strings.Contains(body, banner) {
+		t.Error("banner shown behind Cloudflare Access")
+	}
+	locked, _ := newServer(t, "secret")
+	if body := request(locked, map[string]string{"Cf-Ray": "8f1a2b3c4d5e6f70-VIE"}, "admin", "secret"); strings.Contains(body, banner) || !strings.Contains(body, "Reports today") {
+		t.Error("banner shown, or page missing, with a dashboard password")
+	}
+}
+
 func TestWindowText(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		24 * time.Hour: "24 hours", time.Hour: "1 hour", 10 * time.Minute: "10 minutes",

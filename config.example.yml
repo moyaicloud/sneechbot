@@ -88,6 +88,8 @@ sources:
     include_udp: true         # also count UDP probes (not replies)
     ignore_ports: []          # e.g. [8443] for a service you closed that clients still try
     retention_days: 14        # firewall events are many: keep them shorter than others
+    log_prefixes: ["[UFW BLOCK]"]  # add your own iptables LOG / nftables `log prefix`
+                                   # to read plain iptables/nftables (then read kern.log)
 
   honeypot:
     enabled: true

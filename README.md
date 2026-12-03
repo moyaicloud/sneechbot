@@ -106,7 +106,13 @@ Notes:
 
 ### Option B: systemd (no Docker)
 
-Build the binary, either with Go 1.26 or newer:
+You need `make` and `git`, which minimal server images often lack:
+
+```bash
+sudo apt install -y make git
+```
+
+In the project folder, build the binary, either with Go 1.26 or newer:
 
 ```bash
 make build
@@ -225,7 +231,7 @@ The bot refuses a port that is not a number from 1 to 65535, or that is also a h
 
 ### Honeypot and firewall
 
-The honeypot only sees traffic your firewall lets through. With `ufw`, for example:
+The honeypot only sees traffic your firewall lets through, and UFW blocks every port by default, decoys included. Open the decoy ports, for example:
 
 ```bash
 sudo ufw allow 2222/tcp
@@ -258,6 +264,22 @@ What counts:
 
 Firewall events are kept for 14 days (`retention_days`), because a busy firewall logs far more than the other sources.
 
+**Working with UFW:**
+- **Decoy ports must be open.** If you forget `sudo ufw allow` for one, the honeypot never sees a connection on it. The bot notices, because UFW logs the blocks: the port turns **Down** on the dashboard, with the command to fix it. It turns **Up** again once a connection gets through. Attempts that UFW blocked on a decoy port still count as firewall evidence.
+- **The dashboard isn't affected.** It listens on `127.0.0.1`, and UFW always allows traffic within the server.
+- **Docker is fine too.** The container uses host networking, so UFW's rules apply to the honeypot exactly as they would without Docker. Don't switch it to published ports (`ports:`): Docker's own firewall rules bypass UFW for those.
+- **fail2ban works with `banaction = ufw`.** Its bans are read from `fail2ban.log` as usual. Packets from banned addresses are dropped by an explicit UFW rule, which doesn't log, so they don't add firewall events.
+- **Outgoing traffic must be allowed.** If you set `ufw default deny outgoing`, allow HTTPS out (`sudo ufw allow out 443/tcp`), or reports can't reach AbuseIPDB.
+
+**Plain iptables or nftables** (no UFW) work too, if your rules log what they drop. The kernel writes the same fields after your rule's log prefix, so add that prefix to `sources.ufw.log_prefixes`. Read `/var/log/kern.log` (`path`), or use `mode: journald`. For example, with an nftables rule ending in `log prefix "FW-DROP: " drop`:
+
+```yaml
+sources:
+  ufw:
+    log_prefixes: ["[UFW BLOCK]", "FW-DROP:"]
+    path: /var/log/kern.log
+```
+
 ### When the honeypot reports
 
 A single connection to one decoy port is recorded and shown on the dashboard, but **never reported on its own**. Research scanners, retries and stray clients do exactly that. An address is reported once, within `window` (24 h), it does any one of these:
@@ -274,9 +296,12 @@ Internet-wide research scanners (Censys, Shodan and similar) that probe several 
 
 ### Reaching the dashboard
 
-Keep the dashboard on `127.0.0.1` and either:
-- use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080 (use your port in place of the second 8080 if you changed it); or
-- put it behind your existing reverse proxy (nginx, Caddy, Traefik) with TLS and set `SNEECHBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
+Keep the dashboard on `127.0.0.1`, then pick one of these:
+- **SSH tunnel:** `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080 (use your port in place of the second 8080 if you changed it).
+- **Your own reverse proxy:** put it behind nginx, Caddy or Traefik with TLS and set `SNEECHBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
+- **Cloudflare Tunnel:** publish it behind a Cloudflare Access login, with no open port needed. The step-by-step guide is [docs/cloudflare-tunnel.md](docs/cloudflare-tunnel.md), and `docker compose --profile tunnel up -d` starts the connector for Docker installs.
+
+When the dashboard is opened through Cloudflare and no login protects it (neither Cloudflare Access nor `SNEECHBOT_WEB_PASSWORD`), every page shows an **Open to the internet** warning.
 
 ## How it works
 

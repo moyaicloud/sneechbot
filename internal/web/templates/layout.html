@@ -22,6 +22,12 @@
   </div>
 </header>
 <main id="main">
+{{if .Exposed}}
+<div class="banner banner-warning" role="alert">
+  <strong class="status status-warning">Open to the internet</strong> This page came through Cloudflare, but no login protects it: neither Cloudflare Access nor a dashboard password. Anyone who finds the address can see it.
+  Add a Cloudflare Access application for this hostname, or set <code>SNEECHBOT_WEB_PASSWORD</code>. See <code>docs/cloudflare-tunnel.md</code>.
+</div>
+{{end}}
 {{template "content" .}}
 </main>
 <footer class="foot">

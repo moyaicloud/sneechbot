@@ -177,6 +177,12 @@ func (a *App) Run(ctx context.Context) error {
 		a.Health.Set(event.SourceUFW, false, "starting")
 		u := &sources.UFW{Cfg: &src.UFW, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "ufw"), Now: now}
+		if src.Honeypot.Enabled {
+			u.DecoyPorts = map[int]bool{}
+			for _, p := range src.Honeypot.Ports {
+				u.DecoyPorts[p.Port] = true
+			}
+		}
 		start("ufw", u.Run)
 	}
 	if src.Honeypot.Enabled {

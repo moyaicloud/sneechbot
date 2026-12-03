@@ -162,7 +162,22 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 
 // ---- page data ----
 
+// exposedWithoutLogin reports whether r reached the dashboard through
+// Cloudflare (a tunnel or the proxy) while nothing asks for a login: no
+// dashboard password, and no Cloudflare Access token on the request. The
+// dashboard then warns, because a tunnel publishes 127.0.0.1 to the internet
+// behind the bot's back. Headers can be forged, so this is only a warning
+// for the owner, never a lock.
+func (s *Server) exposedWithoutLogin(r *http.Request) bool {
+	if s.d.Cfg.Web.Password != "" || r == nil {
+		return false
+	}
+	viaCloudflare := r.Header.Get("Cf-Ray") != "" || r.Header.Get("Cf-Connecting-Ip") != ""
+	return viaCloudflare && r.Header.Get("Cf-Access-Jwt-Assertion") == ""
+}
+
 type layout struct {
+	Exposed  bool // opened through Cloudflare with no login in front
 	Title    string
 	Nav      string
 	Refresh  int
@@ -173,9 +188,10 @@ type layout struct {
 	Reporter reporter.Status
 }
 
-func (s *Server) base(title, nav string) layout {
+func (s *Server) base(r *http.Request, title, nav string) layout {
 	now := s.d.Now()
 	return layout{
+		Exposed:  s.exposedWithoutLogin(r),
 		Title:    title,
 		Nav:      nav,
 		Refresh:  s.d.Cfg.Web.RefreshSeconds,
@@ -270,7 +286,7 @@ type overviewPage struct {
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.d.Now()
-	p := overviewPage{layout: s.base("Overview", "overview"), Series: SeriesOrder,
+	p := overviewPage{layout: s.base(r, "Overview", "overview"), Series: SeriesOrder,
 		NoAPIKey:    s.d.Cfg.AbuseIPDB.APIKey == "",
 		QuietText:   windowText(s.d.Cfg.AbuseIPDB.QuietPeriod.D()),
 		MaxWaitText: windowText(s.d.Cfg.AbuseIPDB.MaxWait.D())}
@@ -425,7 +441,7 @@ func (s *Server) ips(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	p := ipsPage{layout: s.base("Reported IPs", "ips"), Rows: rows, Total: total, Filter: f, Page: page,
+	p := ipsPage{layout: s.base(r, "Reported IPs", "ips"), Rows: rows, Total: total, Filter: f, Page: page,
 		Pages: max(1, (total+ipsPerPage-1)/ipsPerPage), Countries: countries, Statuses: allStatuses, Sources: SeriesOrder}
 	for id := 1; id <= 23; id++ {
 		p.Categories = append(p.Categories, catOption{id, abuseipdb.CategoryName(id)})
@@ -532,7 +548,7 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := addr.Unmap().String()
 	ctx := r.Context()
-	p := ipPage{layout: s.base(ip, "ips"), IP: ip}
+	p := ipPage{layout: s.base(r, ip, "ips"), IP: ip}
 	if p.Info, err = s.d.Store.GetIPInfo(ctx, ip); err != nil {
 		s.serverError(w, r, err)
 		return
@@ -653,7 +669,7 @@ type errorPage struct {
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	p := errorPage{layout: s.base(http.StatusText(status), ""), Status: status, Message: msg}
+	p := errorPage{layout: s.base(r, http.StatusText(status), ""), Status: status, Message: msg}
 	p.Refresh = 0
 	s.renderStatus(w, "error", p, status)
 }

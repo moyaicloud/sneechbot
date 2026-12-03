@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 // Charts are rendered server-side as inline SVG: no chart library, no CDN,
@@ -33,7 +33,7 @@ const (
 
 // SeriesOrder fixes which categorical slot each source uses. Color follows
 // the source, never its rank, so a quiet source never repaints the others.
-var SeriesOrder = []string{"ssh", "fail2ban", "honeypot"}
+var SeriesOrder = []string{"ssh", "fail2ban", "honeypot", "ufw"}
 
 // niceScale returns a rounded axis maximum and an integer tick step for
 // max, using 1, 2, 2.5 and 5 times a power of ten and at most five intervals.

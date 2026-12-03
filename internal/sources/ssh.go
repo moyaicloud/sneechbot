@@ -2,19 +2,16 @@
 package sources
 
 import (
-	"bufio"
 	"context"
-	"io"
 	"log/slog"
 	"net/netip"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/tail"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/tail"
 )
 
 // sshdTag finds the sshd process tag in a syslog line, e.g. "sshd[123]:" or,
@@ -129,86 +126,13 @@ func (s *SSH) Run(ctx context.Context) error {
 }
 
 // runJournald reads sshd messages from `journalctl -f`, restarting it if it
-// exits.
+// exits. Matches on the same field are ORed by journalctl.
 func (s *SSH) runJournald(ctx context.Context) error {
-	backoff := time.Second
-	for ctx.Err() == nil {
-		start := time.Now()
-		err := s.journalOnce(ctx)
-		if ctx.Err() != nil {
-			return nil
-		}
-		msg := "journalctl exited"
-		if err != nil {
-			msg += ": " + err.Error()
-		}
-		s.Logger.Warn(msg)
-		s.Health.Set(event.SourceSSH, false, msg)
-		if time.Since(start) > time.Minute {
-			backoff = time.Second
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(backoff):
-		}
-		if backoff < time.Minute {
-			backoff *= 2
-		}
-	}
-	return nil
-}
-
-func (s *SSH) journalOnce(ctx context.Context) error {
-	// Matches on the same field are ORed by journalctl.
-	cmd := exec.CommandContext(ctx, s.Cfg.Journalctl, "--follow", "--lines=0", "--output=cat", "--no-pager",
-		"SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "SYSLOG_IDENTIFIER=sshd-auth")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &limitedWriter{w: &stderr, n: 2048}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	s.Health.Set(event.SourceSSH, true, "following journald (sshd)")
-	s.Logger.Info("following journald for sshd messages")
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 0, 4096), tail.MaxLine)
-	for sc.Scan() {
-		if ev, ok := ParseSSHMessage(sc.Text(), s.Cfg); ok {
+	j := &journal{Bin: s.Cfg.Journalctl, What: "sshd", Name: event.SourceSSH, Health: s.Health, Logger: s.Logger,
+		Args: []string{"SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "SYSLOG_IDENTIFIER=sshd-auth"}}
+	return j.Run(ctx, func(msg string) {
+		if ev, ok := ParseSSHMessage(msg, s.Cfg); ok {
 			s.emit(ctx, ev)
 		}
-	}
-	err = cmd.Wait()
-	if e := strings.TrimSpace(stderr.String()); e != "" && err != nil {
-		return &journalError{err: err, stderr: e}
-	}
-	return err
-}
-
-type journalError struct {
-	err    error
-	stderr string
-}
-
-func (e *journalError) Error() string { return e.err.Error() + ": " + e.stderr }
-
-type limitedWriter struct {
-	w io.Writer
-	n int
-}
-
-func (l *limitedWriter) Write(p []byte) (int, error) {
-	if l.n <= 0 {
-		return len(p), nil
-	}
-	q := p
-	if len(q) > l.n {
-		q = q[:l.n]
-	}
-	l.n -= len(q)
-	_, _ = l.w.Write(q)
-	return len(p), nil
+	})
 }

@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
 // Honeypot listens on decoy ports nobody legitimate has a reason to connect

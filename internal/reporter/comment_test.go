@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 var base = time.Date(2026, 12, 3, 14, 2, 11, 0, time.UTC)
@@ -29,7 +29,7 @@ func TestBuildCommentCombined(t *testing.T) {
 		row("fail2ban", "ban", 260, func(r *store.EventRow) { r.Detail = "sshd" }),
 	}
 	got := BuildComment(evs, CommentOptions{
-		Suffix:    "Automated report by abusebot.",
+		Suffix:    "Automatically reported by sneechbot.",
 		PortLabel: func(p int) string { return "2323/telnet" },
 	})
 	for _, want := range []string{
@@ -38,7 +38,7 @@ func TestBuildCommentCombined(t *testing.T) {
 		"2 non-existent usernames tried, most often: admin (x2), ubuntu.",
 		`Honeypot: 1 connection to unused port 2323/telnet; sent on 2323/telnet: "root\r\nxc3511\r\n".`,
 		"Banned by fail2ban (jail: sshd).",
-		"Automated report by abusebot.",
+		"Automatically reported by sneechbot.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("comment missing %q:\n%s", want, got)
@@ -105,7 +105,7 @@ func TestBuildCommentScansOnly(t *testing.T) {
 // A day-long brute force: the comment carries the span, activity per hour,
 // rates and the most-tried usernames, and fits in AbuseIPDB's limit.
 func TestBuildCommentLongCampaignStatistics(t *testing.T) {
-	e := NewEvidence(CommentOptions{Suffix: "Automated report by abusebot."})
+	e := NewEvidence(CommentOptions{Suffix: "Automatically reported by sneechbot."})
 	names := []string{"admin", "root", "ubuntu", "test", "oracle", "git", "postgres", "user", "ftp", "pi", "guest"}
 	n := 0
 	start := base.Truncate(time.Hour) // 14:00 UTC
@@ -139,7 +139,7 @@ func TestBuildCommentLongCampaignStatistics(t *testing.T) {
 		"11 non-existent usernames tried, most often: admin (x9",
 		"(+3 more)",
 		"Banned by fail2ban 3 times (jails: sshd, recidive).",
-		"Automated report by abusebot.",
+		"Automatically reported by sneechbot.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
@@ -161,9 +161,9 @@ func TestCommentKeepsSuffixWhenCut(t *testing.T) {
 			r.Detail = strings.Repeat("A", 200)
 		}))
 	}
-	got := BuildComment(evs, CommentOptions{Suffix: "Automated report by abusebot.", MaxLen: 200,
+	got := BuildComment(evs, CommentOptions{Suffix: "Automatically reported by sneechbot.", MaxLen: 200,
 		PortLabel: func(p int) string { return strings.Repeat("p", 30) }})
-	if len(got) > 200 || !strings.HasSuffix(got, "… Automated report by abusebot.") {
+	if len(got) > 200 || !strings.HasSuffix(got, "… Automatically reported by sneechbot.") {
 		t.Fatalf("%d bytes: %s", len(got), got)
 	}
 }
@@ -187,5 +187,35 @@ func TestTruncateRuneSafe(t *testing.T) {
 	got := truncate(s, 11)
 	if !utf8.ValidString(got) || len(got) > 11 {
 		t.Fatalf("%q (%d bytes)", got, len(got))
+	}
+}
+
+func TestBuildCommentFirewall(t *testing.T) {
+	ufw := func(sec, port int, proto string) store.EventRow {
+		return row("ufw", "blocked", sec, func(r *store.EventRow) { r.Port = port; r.Detail = proto })
+	}
+	// A scan of 12 ports, two of them twice, one over UDP.
+	var evs []store.EventRow
+	for i, p := range []int{24521, 33931, 26363, 17588, 3389, 13979, 48287, 4426, 18843, 42849, 3389, 8080, 8080} {
+		evs = append(evs, ufw(60*i, p, "TCP"))
+	}
+	evs = append(evs, ufw(800, 161, "UDP"))
+	got := BuildComment(evs, CommentOptions{})
+	want := "Activity 2026-12-03 14:02:11 to 14:15:31 UTC (13m 20s): 14 events. " +
+		"Firewall: at least 14 blocked connection attempts (13 TCP, 1 UDP) to 12 different closed ports, from 161 to 48287; " +
+		"most tried: 3389/rdp (x2), 8080/http-alt (x2), 161/snmp, 4426, 13979, 17588, 18843, 24521 (+4 more)."
+	if got != want {
+		t.Fatalf("comment:\n got %s\nwant %s", got, want)
+	}
+
+	// All ports tried once: "including", well-known services first.
+	got = BuildComment([]store.EventRow{ufw(0, 40000, "TCP"), ufw(1, 6379, "TCP"), ufw(2, 22, "TCP")}, CommentOptions{})
+	if !strings.Contains(got, "Firewall: at least 3 blocked connection attempts (TCP) to 3 different closed ports, from 22 to 40000; including: 22/ssh, 6379/redis, 40000.") {
+		t.Fatalf("comment = %s", got)
+	}
+	// One port (possible when it rides along with another source's report).
+	got = BuildComment([]store.EventRow{ufw(0, 8080, "TCP")}, CommentOptions{})
+	if !strings.Contains(got, "Firewall: at least 1 blocked connection attempt (TCP) to closed port 8080/http-alt.") {
+		t.Fatalf("comment = %s", got)
 	}
 }

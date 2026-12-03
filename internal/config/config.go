@@ -1,4 +1,4 @@
-// Package config loads and validates the abusebot YAML configuration.
+// Package config loads and validates the sneechbot YAML configuration.
 package config
 
 import (
@@ -51,9 +51,6 @@ type Config struct {
 
 	// IgnorePrefixes is Ignore parsed during Validate.
 	IgnorePrefixes []netip.Prefix `yaml:"-"`
-	// Warnings lists settings that were accepted but deserve attention,
-	// such as keys that are no longer used. Filled by Validate.
-	Warnings []string `yaml:"-"`
 }
 
 // AbuseIPDB holds API and reporting settings.
@@ -71,10 +68,7 @@ type AbuseIPDB struct {
 	// PendingMaxAge: how long a report may stay unsent after MaxWait (for
 	// example while AbuseIPDB's daily limit pauses sending) before it is
 	// dropped.
-	PendingMaxAge Duration `yaml:"pending_max_age"`
-	// SettleDelay is no longer used (replaced by QuietPeriod and MaxWait).
-	// It is still accepted so older config files load; Validate warns.
-	SettleDelay      Duration `yaml:"settle_delay"`
+	PendingMaxAge    Duration `yaml:"pending_max_age"`
 	MaxReportsPerDay int      `yaml:"max_reports_per_day"`
 	Enrich           bool     `yaml:"enrich"`
 	EnrichTTL        Duration `yaml:"enrich_ttl"`
@@ -89,6 +83,31 @@ type Sources struct {
 	SSH      SSH      `yaml:"ssh"`
 	Fail2ban Fail2ban `yaml:"fail2ban"`
 	Honeypot Honeypot `yaml:"honeypot"`
+	UFW      UFW      `yaml:"ufw"`
+}
+
+// UFW configures the firewall source: new connection attempts that UFW
+// blocked, read from its log. An address is reported as a port scanner once
+// it hits MinPorts different blocked ports within Window; repeated hits on
+// the same port never count on their own.
+type UFW struct {
+	Enabled    bool     `yaml:"enabled"`
+	Mode       string   `yaml:"mode"` // file | journald
+	Path       string   `yaml:"path"`
+	Journalctl string   `yaml:"journalctl"`
+	FromStart  bool     `yaml:"from_start"`
+	MinPorts   int      `yaml:"min_ports"`
+	Window     Duration `yaml:"window"`
+	Categories []int    `yaml:"categories"`
+	// IncludeUDP also counts UDP probes (not replies, which come from
+	// low or well-known source ports).
+	IncludeUDP bool `yaml:"include_udp"`
+	// IgnorePorts lists destination ports whose blocks never count, e.g. a
+	// service you closed that old clients still try.
+	IgnorePorts []int `yaml:"ignore_ports"`
+	// RetentionDays keeps firewall events shorter than other events: a
+	// busy firewall logs far more.
+	RetentionDays int `yaml:"retention_days"`
 }
 
 // SSH configures the sshd log source.
@@ -133,9 +152,6 @@ type Honeypot struct {
 	MaxConns            int            `yaml:"max_conns"`
 	ReadTimeout         Duration       `yaml:"read_timeout"`
 	MaxPayload          int            `yaml:"max_payload"`
-	// Threshold is no longer used (replaced by MinPorts and MinConnections).
-	// It is still accepted so older config files load; Validate warns.
-	Threshold int `yaml:"threshold"`
 }
 
 // HoneypotPort is one decoy port.
@@ -177,7 +193,7 @@ func Default() *Config {
 		AbuseIPDB: AbuseIPDB{
 			BaseURL:          "https://api.abuseipdb.com/api/v2/",
 			ReportCooldown:   Duration(24 * time.Hour),
-			QuietPeriod:      Duration(time.Hour),
+			QuietPeriod:      Duration(6 * time.Hour),
 			MaxWait:          Duration(24 * time.Hour),
 			PendingMaxAge:    Duration(24 * time.Hour),
 			MaxReportsPerDay: 950,
@@ -185,7 +201,7 @@ func Default() *Config {
 			EnrichTTL:        Duration(24 * time.Hour),
 			MaxChecksPerDay:  950,
 			CheckMaxAgeDays:  90,
-			CommentSuffix:    "Automated report by abusebot.",
+			CommentSuffix:    "Automatically reported by sneechbot.",
 		},
 		Sources: Sources{
 			SSH: SSH{
@@ -220,6 +236,17 @@ func Default() *Config {
 				},
 				DefaultCategories: []int{15},
 			},
+			UFW: UFW{
+				Enabled:       true,
+				Mode:          "file",
+				Path:          "/var/log/ufw.log",
+				Journalctl:    "journalctl",
+				MinPorts:      10,
+				Window:        Duration(24 * time.Hour),
+				Categories:    []int{14}, // Port Scan
+				IncludeUDP:    true,
+				RetentionDays: 14,
+			},
 			Honeypot: Honeypot{
 				Enabled: true,
 				Ports: []HoneypotPort{
@@ -243,7 +270,7 @@ func Default() *Config {
 			RefreshSeconds: 30,
 		},
 		Storage: Storage{
-			Path:                "/var/lib/abusebot/abusebot.db",
+			Path:                "/var/lib/sneechbot/sneechbot.db",
 			RetentionDays:       90,
 			ReportRetentionDays: 365,
 		},
@@ -276,19 +303,19 @@ func (c *Config) ApplyEnv() {
 	if v := os.Getenv("ABUSEIPDB_API_KEY"); v != "" {
 		c.AbuseIPDB.APIKey = v
 	}
-	if v := os.Getenv("ABUSEBOT_WEB_PASSWORD"); v != "" {
+	if v := os.Getenv("SNEECHBOT_WEB_PASSWORD"); v != "" {
 		c.Web.Password = v
 	}
-	if v := os.Getenv("ABUSEBOT_WEB_USERNAME"); v != "" {
+	if v := os.Getenv("SNEECHBOT_WEB_USERNAME"); v != "" {
 		c.Web.Username = v
 	}
-	if v := os.Getenv("ABUSEBOT_DRY_RUN"); v == "1" || strings.EqualFold(v, "true") {
+	if v := os.Getenv("SNEECHBOT_DRY_RUN"); v == "1" || strings.EqualFold(v, "true") {
 		c.AbuseIPDB.DryRun = true
 	}
-	if v := strings.TrimSpace(os.Getenv("ABUSEBOT_WEB_LISTEN")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("SNEECHBOT_WEB_LISTEN")); v != "" {
 		c.Web.Listen = v
 	}
-	if v := strings.TrimSpace(os.Getenv("ABUSEBOT_WEB_PORT")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("SNEECHBOT_WEB_PORT")); v != "" {
 		c.Web.Listen = WithPort(c.Web.Listen, v)
 	}
 }
@@ -321,7 +348,6 @@ func ListenPort(listen string) int {
 func (c *Config) Validate() error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
-	c.Warnings = nil
 
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -335,11 +361,6 @@ func (c *Config) Validate() error {
 	}
 	if a.ReportCooldown.D() < 15*time.Minute {
 		add("abuseipdb.report_cooldown must be at least 15m (AbuseIPDB rejects repeat reports within 15 minutes)")
-	}
-	if a.SettleDelay != 0 {
-		c.Warnings = append(c.Warnings, fmt.Sprintf(
-			"abuseipdb.settle_delay (%s) is no longer used and is ignored: a report is now sent after "+
-				"quiet_period without activity, or after max_wait; remove the line", a.SettleDelay.D()))
 	}
 	if a.QuietPeriod.D() < 0 || a.QuietPeriod.D() > 24*time.Hour {
 		add("abuseipdb.quiet_period must be between 0s and 24h")
@@ -415,6 +436,37 @@ func (c *Config) Validate() error {
 		checkCats(add, "sources.fail2ban.default_categories", f.DefaultCategories)
 	}
 
+	u := &c.Sources.UFW
+	if u.Enabled {
+		switch u.Mode {
+		case "file":
+			if u.Path == "" {
+				add("sources.ufw.path is required in file mode")
+			}
+		case "journald":
+			if u.Journalctl == "" {
+				add("sources.ufw.journalctl is required in journald mode")
+			}
+		default:
+			add("sources.ufw.mode must be file or journald")
+		}
+		if u.MinPorts < 5 {
+			add("sources.ufw.min_ports must be at least 5: a client retrying a few closed ports is not a port scan")
+		}
+		if u.Window.D() < time.Minute || u.Window.D() > 7*24*time.Hour {
+			add("sources.ufw.window must be between 1m and 168h (7 days)")
+		}
+		if u.RetentionDays < 1 || time.Duration(u.RetentionDays)*24*time.Hour <= u.Window.D() {
+			add("sources.ufw.retention_days must be at least 1 and longer than sources.ufw.window")
+		}
+		for _, p := range u.IgnorePorts {
+			if p < 1 || p > 65535 {
+				add("sources.ufw.ignore_ports: port %d out of range", p)
+			}
+		}
+		checkCats(add, "sources.ufw.categories", u.Categories)
+	}
+
 	h := &c.Sources.Honeypot
 	if h.Enabled {
 		if len(h.Ports) == 0 {
@@ -434,11 +486,6 @@ func (c *Config) Validate() error {
 				p.Categories = []int{14}
 			}
 			checkCats(add, fmt.Sprintf("sources.honeypot.ports[%d].categories", i), p.Categories)
-		}
-		if h.Threshold != 0 {
-			c.Warnings = append(c.Warnings, fmt.Sprintf(
-				"sources.honeypot.threshold (%d) is no longer used and is ignored: the honeypot now reports after "+
-					"min_ports different ports, min_connections connections or a login attempt; remove the line", h.Threshold))
 		}
 		if h.MinConnections < 2 {
 			add("sources.honeypot.min_connections must be at least 2 (one connection alone is not reported)")
@@ -468,9 +515,9 @@ func (c *Config) Validate() error {
 		if _, _, err := net.SplitHostPort(w.Listen); err != nil {
 			add("web.listen %q: %v (expected host:port, e.g. 127.0.0.1:8080)", w.Listen, err)
 		} else if port == 0 {
-			add("web.listen %q: the port must be a number from 1 to 65535 (set web.listen or ABUSEBOT_WEB_PORT)", w.Listen)
+			add("web.listen %q: the port must be a number from 1 to 65535 (set web.listen or SNEECHBOT_WEB_PORT)", w.Listen)
 		} else if !IsLoopbackListen(w.Listen) && w.Password == "" {
-			add("web.listen %q is reachable from the network; set ABUSEBOT_WEB_PASSWORD (or web.password), or listen on 127.0.0.1", w.Listen)
+			add("web.listen %q is reachable from the network; set SNEECHBOT_WEB_PASSWORD (or web.password), or listen on 127.0.0.1", w.Listen)
 		}
 		if w.Password != "" && w.Username == "" {
 			add("web.username is required when a password is set")

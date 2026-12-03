@@ -7,13 +7,13 @@ import (
 	"slices"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
 // Rule decides when events from one address trigger a report. Within
 // Window, the first of these fires it:
-//   - Threshold events;
+//   - Threshold events (when Threshold > 0);
 //   - events on MinPorts different ports (when MinPorts > 0);
 //   - one event whose Kind is listed in InstantKinds.
 type Rule struct {
@@ -59,6 +59,7 @@ type Detector struct {
 	maxTracked   int
 	state        map[key]*window
 	lastSweep    time.Time
+	lastEvict    time.Time
 	Ignored      uint64 // events from ignored addresses
 	Untracked    uint64 // events not counted because the table was full
 }
@@ -70,7 +71,7 @@ func New(rules map[string]Rule, ignore []netip.Prefix, allowPrivate bool) *Detec
 		rules:        rules,
 		ignore:       ignore,
 		allowPrivate: allowPrivate,
-		maxTracked:   50000,
+		maxTracked:   100_000,
 		state:        map[key]*window{},
 	}
 }
@@ -134,6 +135,9 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 	w := d.state[k]
 	if w == nil || ev.Time.Sub(w.start) > r.Window {
 		if w == nil && len(d.state) >= d.maxTracked {
+			d.evictStale(ev.Time)
+		}
+		if w == nil && len(d.state) >= d.maxTracked {
 			d.Untracked++
 			return nil
 		}
@@ -159,7 +163,7 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 			reason = ev.Kind
 		case r.MinPorts > 0 && len(w.ports) >= r.MinPorts:
 			reason = fmt.Sprintf("%d ports", len(w.ports))
-		case w.count >= r.Threshold:
+		case r.Threshold > 0 && w.count >= r.Threshold:
 			reason = fmt.Sprintf("%d events", w.count)
 		default:
 			return nil
@@ -180,6 +184,22 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 
 // Tracked returns how many (address, rule) windows are held in memory.
 func (d *Detector) Tracked() int { return len(d.state) }
+
+// evictStale makes room when the table is full: it drops addresses seen
+// only once, over an hour ago, that never reached a threshold. A busy
+// firewall log brings many such one-off addresses; dropping them keeps
+// room for the ones that come back.
+func (d *Detector) evictStale(now time.Time) {
+	if now.Sub(d.lastEvict) < time.Minute {
+		return // at most once a minute: each pass scans the whole table
+	}
+	d.lastEvict = now
+	for k, w := range d.state {
+		if !w.fired && w.count == 1 && now.Sub(w.last) > time.Hour {
+			delete(d.state, k)
+		}
+	}
+}
 
 func (d *Detector) sweep(now time.Time) {
 	d.lastSweep = now

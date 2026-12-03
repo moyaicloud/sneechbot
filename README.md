@@ -1,8 +1,8 @@
-# abusebot
+# sneechbot
 
 An automatic [AbuseIPDB](https://www.abuseipdb.com/) reporter for your own server, with a built-in web dashboard.
 
-abusebot watches for attacks, waits until an address has clearly misbehaved, and reports it to AbuseIPDB with a short, readable comment. The dashboard shows what it caught: country, network, abuse score, charts and API quota.
+sneechbot watches for attacks, waits until an address has clearly misbehaved, and reports it to AbuseIPDB with a short, readable comment. The dashboard shows what it caught: country, network, abuse score, charts and API quota.
 
 It is a single Go binary. It needs no runtime, makes no outbound calls except to AbuseIPDB, and uses about **20–40 MB of RAM**, so it is comfortable on a small VPS that already runs other apps.
 
@@ -13,10 +13,11 @@ It is a single Go binary. It needs no runtime, makes no outbound calls except to
 | **SSH logs** (`auth.log` or journald) | Failed logins, non-existent users, abandoned authentication | 5 in 10 min | 18 Brute-Force, 22 SSH |
 | | Scanners: no SSH banner, bad protocol, no matching key exchange | 3 in 10 min | 14 Port Scan, 22 SSH |
 | **fail2ban** (`fail2ban.log`) | Every `Ban` (not `Restore Ban` or `Unban`) | 1 | Per jail: `sshd` → 18,22; `nginx-botsearch` → 19,21; `postfix*` → 11,18; others → 15 |
+| **Firewall (UFW)** (`ufw.log` or the kernel journal) | New connection attempts UFW blocked (TCP SYN, UDP probes). Stray packets of old connections and UDP replies are ignored. | 10 **different** ports in 24 h. Repeated hits on one port are never reported on their own. | 14 Port Scan |
 | **Built-in honeypot** | Connections to decoy ports (default 2222, 2323, 5555) | 2 different ports, or 3 connections, in 24 h. A login attempt at the fake telnet prompt counts on its own. One hit on one port is never reported. | 14 Port Scan plus 22 SSH or 23 IoT, per port; 18 Brute-Force for a login attempt |
 
 **Each report waits until the attack is over**, so it can describe all of it. When an address crosses a threshold, its report is queued and held:
-- it is sent once the address has been **quiet for 1 hour** (`quiet_period`);
+- it is sent once the address has been **quiet for 6 hours** (`quiet_period`);
 - an address that keeps going is reported once it has been **active for 24 hours** (`max_wait`, counted from its first event).
 
 Everything the address does in the meantime, on any source, goes into that one report. Each address is reported at most once per cooldown (24 h by default).
@@ -38,7 +39,7 @@ an hour); 418 non-existent usernames tried, most often: admin (x212), user (x96)
 scanning: 21 connections without a valid handshake (no SSH identification string). Honeypot:
 4 connections to 2 unused ports: 2222/ssh (x3), 2323/telnet, including 1 login attempt at a
 fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2222/ssh:
-"SSH-2.0-Go\r\n". Banned by fail2ban 2 times (jails: sshd, recidive). Automated report by abusebot.
+"SSH-2.0-Go\r\n". Banned by fail2ban 2 times (jails: sshd, recidive). Automatically reported by sneechbot.
 ```
 
 The report's timestamp on AbuseIPDB is the time the activity began, as AbuseIPDB asks.
@@ -76,7 +77,7 @@ You need an AbuseIPDB account and an [API key](https://www.abuseipdb.com/account
 ### Option A: Docker Compose
 
 ```bash
-git clone <this repo> abusebot && cd abusebot
+git clone <this repo> sneechbot && cd sneechbot
 ```
 
 ```bash
@@ -117,45 +118,45 @@ or without installing Go, using Docker only to compile:
 make binary-via-docker
 ```
 
-Install the binary, unit, config and `abusebot` system user (run as root):
+Install the binary, unit, config and `sneechbot` system user (run as root):
 
 ```bash
 sudo make install
 ```
 
-Then put your key in `/etc/abusebot/abusebot.env`, review `/etc/abusebot/config.yml`, and start the service:
+Then put your key in `/etc/sneechbot/sneechbot.env`, review `/etc/sneechbot/config.yml`, and start the service:
 
 ```bash
-sudo systemctl enable --now abusebot
+sudo systemctl enable --now sneechbot
 ```
 
 ```bash
-journalctl -u abusebot -f
+journalctl -u sneechbot -f
 ```
 
-The unit runs as the unprivileged `abusebot` user with a hardened sandbox, 256 MB memory and half a CPU. It can read `/var/log` through the `adm` group and the journal through `systemd-journal`. On journald-only systems set `sources.ssh.mode: journald`.
+The unit runs as the unprivileged `sneechbot` user with a hardened sandbox, 256 MB memory and half a CPU. It can read `/var/log` through the `adm` group and the journal through `systemd-journal`. On journald-only systems set `sources.ssh.mode: journald`.
 
 ### Check your setup
 
 `verify` checks the config and that the API key works (uses one lookup):
 
 ```bash
-abusebot -config /etc/abusebot/config.yml verify
+sneechbot -config /etc/sneechbot/config.yml verify
 ```
 
 `verify report` also checks that the key may report. It sends one report for 127.0.0.2, the address AbuseIPDB provides for testing. AbuseIPDB answers with a simulated "once in 15 minutes" limit, so nothing is published; the bot checks that it reads that answer correctly. This uses one report.
 
 ```bash
-abusebot -config /etc/abusebot/config.yml verify report
+sneechbot -config /etc/sneechbot/config.yml verify report
 ```
 
 `check` looks up any address (uses one lookup):
 
 ```bash
-abusebot -config /etc/abusebot/config.yml check 203.0.113.7
+sneechbot -config /etc/sneechbot/config.yml check 203.0.113.7
 ```
 
-In Docker, prefix these with `docker compose exec abusebot`, for example `docker compose exec abusebot abusebot verify`.
+In Docker, prefix these with `docker compose exec sneechbot`, for example `docker compose exec sneechbot sneechbot verify`.
 
 ## Configuration
 
@@ -164,25 +165,26 @@ Everything is in [`config.example.yml`](config.example.yml), with every default 
 | Setting | Why |
 |---|---|
 | `abuseipdb.dry_run` | Start with `true`, switch to `false` when the reports look right. |
-| `abuseipdb.quiet_period`, `max_wait` | How long a report waits: until the address has been quiet this long (default 1h), or at most this long after its activity began (default 24h). Set `quiet_period: 0s` to send as soon as a threshold is crossed. |
+| `abuseipdb.max_reports_per_day`, `max_checks_per_day` | The bot's own daily caps (950 each, under the free tier's 1,000). `sneechbot verify report` prints your account's real limits; raise the caps if your account allows more. |
+| `abuseipdb.quiet_period`, `max_wait` | How long a report waits: until the address has been quiet this long (default 6h), or at most this long after its activity began (default 24h). Set `quiet_period: 0s` to send as soon as a threshold is crossed. |
 | `ignore` | Your own IPs, office or VPN ranges, and anything that probes SSH for monitoring. |
 | `abuseipdb.redact` | Your domains, and your public IP if the server is behind cloud NAT. They never appear in a public report. |
 | `sources.ssh.path`, `mode` | The log is `/var/log/secure` on RHEL, Fedora and Alma. It is readable only by root there, so use `mode: journald` with the systemd install. |
 | `sources.ssh.threshold`, `window` | How many failures make an address worth reporting. |
 | `sources.honeypot.min_ports`, `min_connections`, `report_login_attempts`, `window` | When the honeypot reports an address; see [below](#when-the-honeypot-reports). |
 | `sources.honeypot.ports` | Decoy ports. Pick ports **no real service uses**; the bot logs an error and marks the port down on the dashboard if one is taken. Ports below 1024 (such as 23) work, because the unit and image grant `CAP_NET_BIND_SERVICE`. |
-| `web.listen`, `ABUSEBOT_WEB_PORT` | Where the dashboard listens (default `127.0.0.1:8080`); see [Changing the dashboard port](#changing-the-dashboard-port). |
-| `ABUSEBOT_WEB_PASSWORD` | Dashboard login. The bot refuses to start on a non-local address without a password. |
+| `web.listen`, `SNEECHBOT_WEB_PORT` | Where the dashboard listens (default `127.0.0.1:8080`); see [Changing the dashboard port](#changing-the-dashboard-port). |
+| `SNEECHBOT_WEB_PASSWORD` | Dashboard login. The bot refuses to start on a non-local address without a password. |
 
-Secrets can stay out of the file: `ABUSEIPDB_API_KEY`, `ABUSEBOT_WEB_PASSWORD` and `ABUSEBOT_WEB_USERNAME` override the config. So do `ABUSEBOT_WEB_PORT` and `ABUSEBOT_WEB_LISTEN`.
+Secrets can stay out of the file: `ABUSEIPDB_API_KEY`, `SNEECHBOT_WEB_PASSWORD` and `SNEECHBOT_WEB_USERNAME` override the config. So do `SNEECHBOT_WEB_PORT` and `SNEECHBOT_WEB_LISTEN`.
 
 ### Changing the dashboard port
 
 The dashboard listens on `127.0.0.1:8080` by default. If another app already uses 8080, either:
-- in `config.yml` (or `/etc/abusebot/config.yml`), change the port in `web.listen`, for example `listen: 127.0.0.1:9090`; or
-- add `ABUSEBOT_WEB_PORT=9090` to `.env` (Docker) or `/etc/abusebot/abusebot.env` (systemd). This replaces only the port and keeps the address. `ABUSEBOT_WEB_LISTEN=127.0.0.1:9090` replaces both.
+- in `config.yml` (or `/etc/sneechbot/config.yml`), change the port in `web.listen`, for example `listen: 127.0.0.1:9090`; or
+- add `SNEECHBOT_WEB_PORT=9090` to `.env` (Docker) or `/etc/sneechbot/sneechbot.env` (systemd). This replaces only the port and keeps the address. `SNEECHBOT_WEB_LISTEN=127.0.0.1:9090` replaces both.
 
-Then restart the bot (`docker compose up -d` or `sudo systemctl restart abusebot`). The Docker health check follows the new port automatically.
+Then restart the bot (`docker compose up -d` or `sudo systemctl restart sneechbot`). The Docker health check follows the new port automatically.
 
 The bot refuses a port that is not a number from 1 to 65535, or that is also a honeypot port. If the port is already taken, it stops with `dashboard cannot listen on 127.0.0.1:8080: … address already in use`.
 
@@ -202,6 +204,25 @@ sudo ufw allow 2323/tcp
 sudo ufw allow 5555/tcp
 ```
 
+### Firewall (UFW)
+
+UFW must log what it blocks. Logging is on at the `low` level once UFW is enabled. Check with `sudo ufw status verbose`, and turn it on with:
+
+```bash
+sudo ufw logging low
+```
+
+The bot reads `/var/log/ufw.log`, which `rsyslog` writes. Without rsyslog (Debian 12, for example), set `sources.ufw.mode: journald`; that needs the systemd install.
+
+What counts:
+- **Only new inbound connection attempts:** a TCP `SYN` without `ACK`, or a UDP packet that is not a reply. Packets of connections UFW has already forgotten (`ACK`, `RST`, `FIN`) are not attacks and are ignored. So are UDP packets from ports below 1024 (DNS, NTP and QUIC replies), broadcast and multicast.
+- **Retransmits are one attempt:** a scanner resending to the same port within a minute counts once.
+- **When to report:** an address is reported once it hits `min_ports` (10) **different** ports within `window` (24 h). An address that keeps trying one port, such as an old client or a retrying app, is recorded and shown on the dashboard but never reported for that alone. If you closed a service that clients still try, add its port to `ignore_ports`.
+
+**Counts are a sample.** UFW rate-limits its own log: at the default level it writes only a few lines a minute, in short bursts. The bot therefore sees a sample of what is blocked, and reports say "at least N blocked connection attempts". Persistent scanners still pass 10 ports within the day. Higher levels in `man ufw` (LOGGING) log more, but they also log allowed traffic.
+
+Firewall events are kept for 14 days (`retention_days`), because a busy firewall logs far more than the other sources.
+
 ### When the honeypot reports
 
 A single connection to one decoy port is recorded and shown on the dashboard, but **never reported on its own**. Research scanners, retries and stray clients do exactly that. An address is reported once, within `window` (24 h), it does any one of these:
@@ -216,24 +237,20 @@ Later hits from the same address go into the same report, which waits until the 
 
 Internet-wide research scanners (Censys, Shodan and similar) that probe several decoy ports are still reported as port scans, which is accurate. If you would rather not report them, add their ranges to `ignore`.
 
-> **Upgrading from an earlier version?** Older example configs had these lines, which are now ignored with a warning in the log and in `abusebot verify`:
-> - `settle_delay: 2m` under `abuseipdb`: delete it. `quiet_period` and `max_wait` replace it.
-> - `threshold: 1` under `sources.honeypot`: delete it.
-> - `window: 1h` under `sources.honeypot`: set it to `24h`.
-
 ### Reaching the dashboard
 
 Keep the dashboard on `127.0.0.1` and either:
 - use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080 (use your port in place of the second 8080 if you changed it); or
-- put it behind your existing reverse proxy (nginx, Caddy, Traefik) with TLS and set `ABUSEBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
+- put it behind your existing reverse proxy (nginx, Caddy, Traefik) with TLS and set `SNEECHBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
 
 ## How it works
 
 ```
 auth.log / journald ─┐
-fail2ban.log ────────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
+fail2ban.log ────────┤
+ufw.log / kernel ────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
 honeypot ports ──────┘     │      (threshold within     (waits for (cooldown, daily budget,
-                           │       a window, per IP)    1 h quiet,  retries, 429 pauses)
+                           │       a window, per IP)    6 h quiet,  retries, 429 pauses)
                            │                            max 24 h)
                            ▼                                         │
                         SQLite ◄─────────── lookups (/check) ◄───────┘
@@ -247,8 +264,12 @@ How each part works:
 - **Waiting:** a queued report goes out once its address has been quiet for `quiet_period`, or `max_wait` after its activity began. The comment is then built from every event in that span, plus the day before it, but nothing an earlier report already covered. Events are counted as they are read, so even a day of brute force with hundreds of thousands of attempts uses little memory. A report that still cannot be sent `pending_max_age` after `max_wait` (for example because the daily limit is used up) is dropped.
 - **Restarts:** the honeypot's counts are rebuilt from the database at startup, so a restart does not reset them. Addresses already reported stay in cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot caps concurrent connections at 64 and drops new ones beyond that, to stay safe under floods.
-- **AbuseIPDB limits:**
-  - A daily-limit `429` pauses sending until AbuseIPDB's reset time, and queued reports are kept.
+- **AbuseIPDB limits:** before every report, the bot checks two counts and sends nothing if either is used up:
+  - its own budget (`max_reports_per_day`, counted in the database so restarts don't reset it);
+  - your account's remaining quota, which AbuseIPDB sends with every response. This also covers other tools that use the same key.
+
+  Lookups are checked the same way (`max_checks_per_day` and the account's lookup quota). Both daily counts reset at 00:00 UTC, like AbuseIPDB's.
+  - If AbuseIPDB still answers with a daily-limit `429`, sending pauses until its reset time, and queued reports are kept.
   - A "reported in the last 15 minutes" `429` is recorded as *skipped*.
   - Server errors are retried with backoff, up to 5 times.
   - A rejected API key pauses sending for an hour and shows a banner on the dashboard.
@@ -261,7 +282,9 @@ How each part works:
 |---|---|
 | Source shows **Down**: `permission denied` | The bot's user needs read access to the log. Check with `stat /var/log/auth.log`. Docker: set `group_add` to the file's group ID. systemd: `SupplementaryGroups=` in the unit. |
 | SSH shows **Down**: `no such file` | No `auth.log`, as on journald-only systems. Use `mode: journald` (systemd install) or install `rsyslog`. |
-| Bot exits with `dashboard cannot listen on …: address already in use` | Another app uses the dashboard port. Set `ABUSEBOT_WEB_PORT` or change `web.listen`. |
+| Bot exits with `dashboard cannot listen on …: address already in use` | Another app uses the dashboard port. Set `SNEECHBOT_WEB_PORT` or change `web.listen`. |
+| UFW shows **Down**: `no such file` | No `/var/log/ufw.log`. Turn logging on (`sudo ufw logging low`), install `rsyslog`, or use `sources.ufw.mode: journald` (systemd install). If you don't use UFW, set `sources.ufw.enabled: false`. |
+| UFW shows few events | UFW logs only a sample (a few lines a minute) at its default level. That is expected; see [Firewall (UFW)](#firewall-ufw). |
 | Honeypot port **Down**: `address already in use` | Something else uses that port. Pick another in `sources.honeypot.ports`. |
 | Banner: **Reporting paused** | The daily budget or AbuseIPDB quota is used up, or the key was rejected. Queued reports go out automatically afterwards. |
 | Nothing is reported | Check that the source is **Up** on the dashboard and counting events, then `ignore`, the thresholds and `dry_run`. Addresses below the threshold are stored but not reported: look them up on the IP page (`/ip/<address>`). |
@@ -273,11 +296,11 @@ make test
 ```
 
 ```bash
-make build && ./bin/abusebot -config config.example.yml verify
+make build && ./bin/sneechbot -config config.example.yml verify
 ```
 
 The layout:
-- `cmd/abusebot`: the CLI.
+- `cmd/sneechbot`: the CLI.
 - `internal/sources`: parsers and the honeypot.
 - `internal/detect`: thresholds.
 - `internal/reporter`: queue, comments and API handling.

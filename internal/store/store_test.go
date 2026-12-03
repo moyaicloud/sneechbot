@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
 var now = time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
@@ -196,5 +196,21 @@ func TestEventsBySourceAndUnreported(t *testing.T) {
 	o, err := s.Overview(ctx, now)
 	if err != nil || o.IPsSeen24h != 4 || o.UnreportedIPs24h != 2 {
 		t.Fatalf("seen=%d unreported=%d err=%v", o.IPsSeen24h, o.UnreportedIPs24h, err)
+	}
+}
+
+func TestPruneSourceEvents(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	for _, src := range []string{"ufw", "ssh"} {
+		_ = s.InsertEvent(ctx, event.Event{Time: now.Add(-20 * 24 * time.Hour), IP: netip.MustParseAddr("45.135.232.10"), Source: src, Kind: "x"})
+		_ = s.InsertEvent(ctx, event.Event{Time: now, IP: netip.MustParseAddr("45.135.232.10"), Source: src, Kind: "x"})
+	}
+	n, err := s.PruneSourceEvents(ctx, "ufw", now.Add(-14*24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("pruned %d, err %v", n, err)
+	}
+	if evs, _ := s.EventsBySource(ctx, "ssh", now.Add(-30*24*time.Hour), 10); len(evs) != 2 {
+		t.Fatalf("other sources pruned: %d left", len(evs))
 	}
 }

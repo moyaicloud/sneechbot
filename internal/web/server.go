@@ -20,11 +20,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/ports"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 //go:embed templates/*.html
@@ -100,7 +101,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	if r.URL.Path != "/healthz" && !s.authorized(r) {
-		h.Set("WWW-Authenticate", `Basic realm="abusebot", charset="UTF-8"`)
+		h.Set("WWW-Authenticate", `Basic realm="sneechbot", charset="UTF-8"`)
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
@@ -144,7 +145,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 	// before anything is served.
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("dashboard cannot listen on %s: %w (choose another port with web.listen or ABUSEBOT_WEB_PORT)", addr, err)
+		return fmt.Errorf("dashboard cannot listen on %s: %w (choose another port with web.listen or SNEECHBOT_WEB_PORT)", addr, err)
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
@@ -350,6 +351,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		{"fail2ban jails", "No fail2ban bans recorded.", func() ([]store.NamedCount, error) {
 			return s.d.Store.TopJails(ctx, since, 8)
 		}, plain},
+		{"Ports blocked by the firewall", "No blocked connection attempts logged by UFW.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopPorts(ctx, event.SourceUFW, since, 8)
+		}, func(port string) (string, string, string) {
+			n, _ := strconv.Atoi(port)
+			return ports.Label(n), "", ""
+		}},
 	}
 	for _, sp := range specs {
 		items, err := sp.load()
@@ -497,6 +504,10 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 	if seen[event.SourceFail2ban] && src.Fail2ban.Enabled {
 		out = append(out, "fail2ban: every ban.")
 	}
+	if u := src.UFW; seen[event.SourceUFW] && u.Enabled {
+		out = append(out, fmt.Sprintf("Firewall (UFW): %d different blocked ports within %s. "+
+			"Repeated attempts on the same port are never reported on their own.", u.MinPorts, windowText(u.Window.D())))
+	}
 	if h := src.Honeypot; seen[event.SourceHoneypot] && h.Enabled {
 		var any []string
 		if h.MinPorts > 0 {
@@ -535,7 +546,7 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 {
-		s.fail(w, r, http.StatusNotFound, "abusebot has not seen "+ip+".")
+		s.fail(w, r, http.StatusNotFound, "sneechbot has not seen "+ip+".")
 		return
 	}
 	if len(p.Reports) == 0 {

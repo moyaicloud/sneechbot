@@ -15,6 +15,7 @@ const (
 	SourceSSH      = "ssh"
 	SourceFail2ban = "fail2ban"
 	SourceHoneypot = "honeypot"
+	SourceUFW      = "ufw"
 )
 
 // Event kinds.
@@ -26,6 +27,7 @@ const (
 	KindConnect     = "connect"       // honeypot connection that sent nothing
 	KindProbe       = "probe"         // honeypot connection that sent data
 	KindLogin       = "login_attempt" // credentials typed at a honeypot login prompt
+	KindBlocked     = "blocked"       // new connection attempt blocked by the firewall
 )
 
 // Rules group events for threshold counting in the detector.
@@ -34,6 +36,7 @@ const (
 	RuleSSHScan  = "ssh_scan"
 	RuleFail2ban = "fail2ban"
 	RuleHoneypot = "honeypot"
+	RuleUFW      = "ufw_scan"
 )
 
 // Event is one observation of suspicious activity from an address.

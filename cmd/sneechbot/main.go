@@ -1,4 +1,4 @@
-// Command abusebot detects abusive IP addresses (SSH brute force, fail2ban
+// Command sneechbot detects abusive IP addresses (SSH brute force, fail2ban
 // bans, honeypot hits), reports them to AbuseIPDB and serves a dashboard.
 package main
 
@@ -17,20 +17,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/app"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/app"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 var version = "dev"
 
-const usage = `abusebot - automatic AbuseIPDB reporter with a web dashboard
+const usage = `sneechbot - automatic AbuseIPDB reporter with a web dashboard
 
 Usage:
-  abusebot [-config FILE] [command]
+  sneechbot [-config FILE] [command]
 
 Commands:
   run           start the bot (default)
@@ -46,12 +46,12 @@ Flags:
 `
 
 func main() {
-	fs := flag.NewFlagSet("abusebot", flag.ExitOnError)
-	defCfg := os.Getenv("ABUSEBOT_CONFIG")
+	fs := flag.NewFlagSet("sneechbot", flag.ExitOnError)
+	defCfg := os.Getenv("SNEECHBOT_CONFIG")
 	if defCfg == "" {
-		defCfg = "/etc/abusebot/config.yml"
+		defCfg = "/etc/sneechbot/config.yml"
 	}
-	cfgPath := fs.String("config", defCfg, "path to the config file (env ABUSEBOT_CONFIG)")
+	cfgPath := fs.String("config", defCfg, "path to the config file (env SNEECHBOT_CONFIG)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
@@ -73,25 +73,25 @@ func main() {
 		case fs.NArg() == 2 && fs.Arg(1) == "report":
 			err = verify(*cfgPath, true)
 		default:
-			err = errors.New("usage: abusebot verify [report]")
+			err = errors.New("usage: sneechbot verify [report]")
 		}
 	case "check":
 		if fs.NArg() != 2 {
-			err = errors.New("usage: abusebot check IP")
+			err = errors.New("usage: sneechbot check IP")
 			break
 		}
 		err = check(*cfgPath, fs.Arg(1))
 	case "healthcheck":
 		err = healthcheck(*cfgPath)
 	case "version":
-		fmt.Println("abusebot", version)
+		fmt.Println("sneechbot", version)
 	case "help", "-h", "--help":
 		fs.Usage()
 	default:
-		err = fmt.Errorf("unknown command %q (try: abusebot help)", cmd)
+		err = fmt.Errorf("unknown command %q (try: sneechbot help)", cmd)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "abusebot:", err)
+		fmt.Fprintln(os.Stderr, "sneechbot:", err)
 		os.Exit(1)
 	}
 }
@@ -149,9 +149,6 @@ func verify(cfgPath string, testReport bool) error {
 		return err
 	}
 	fmt.Println("config: OK")
-	for _, w := range cfg.Warnings {
-		fmt.Println("warning:", w)
-	}
 	if cfg.AbuseIPDB.DryRun {
 		fmt.Println("mode:   dry run (reports are recorded, not sent)")
 	} else {
@@ -162,21 +159,41 @@ func verify(cfgPath string, testReport bool) error {
 		return nil
 	}
 	c := abuseipdb.New(cfg.AbuseIPDB.APIKey, cfg.AbuseIPDB.BaseURL)
-	var quota abuseipdb.Quota
-	c.OnQuota = func(_ string, q abuseipdb.Quota) { quota = q }
+	quotas := map[string]abuseipdb.Quota{}
+	c.OnQuota = func(endpoint string, q abuseipdb.Quota) { quotas[endpoint] = q }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := c.Check(ctx, "127.0.0.1", 1); err != nil {
 		return fmt.Errorf("api: %w", err)
 	}
 	fmt.Println("api:    key accepted")
-	if quota.Limit > 0 {
-		fmt.Printf("quota:  %d of %d lookups left today\n", quota.Remaining, quota.Limit)
-	}
+	printQuota(quotas, abuseipdb.EndpointCheck, "lookups", cfg.AbuseIPDB.MaxChecksPerDay, "max_checks_per_day")
 	if !testReport {
 		return nil
 	}
-	return verifyReport(ctx, c)
+	err = verifyReport(ctx, c)
+	printQuota(quotas, abuseipdb.EndpointReport, "reports", cfg.AbuseIPDB.MaxReportsPerDay, "max_reports_per_day")
+	return err
+}
+
+// printQuota shows AbuseIPDB's daily limit for an endpoint next to the
+// bot's own budget, which stops the bot first when it is lower.
+func printQuota(quotas map[string]abuseipdb.Quota, endpoint, noun string, budget int, key string) {
+	q, ok := quotas[endpoint]
+	if !ok || q.Limit <= 0 {
+		return
+	}
+	fmt.Printf("quota:  %d of %d %s left today on this AbuseIPDB account", q.Remaining, q.Limit, noun)
+	if !q.ResetAt.IsZero() {
+		fmt.Printf(" (resets %s)", q.ResetAt.UTC().Format("15:04 UTC"))
+	}
+	fmt.Println()
+	switch {
+	case budget < q.Limit:
+		fmt.Printf("        the bot stops at %d a day (%s)\n", budget, key)
+	case budget > q.Limit:
+		fmt.Printf("        %s is %d, above the account's %d: AbuseIPDB's limit applies\n", key, budget, q.Limit)
+	}
 }
 
 // reportTestIP is the address AbuseIPDB documents for testing: "Reporting
@@ -193,7 +210,7 @@ func verifyReport(ctx context.Context, c *abuseipdb.Client) error {
 		{Time: now.Add(-2 * time.Minute), Source: event.SourceSSH, Kind: event.KindInvalidUser, Username: "test"},
 		{Time: now.Add(-time.Minute), Source: event.SourceSSH, Kind: event.KindAuthFail},
 	}
-	comment := reporter.BuildComment(sample, reporter.CommentOptions{Suffix: "abusebot verify: test report for AbuseIPDB's test address."})
+	comment := reporter.BuildComment(sample, reporter.CommentOptions{Suffix: "sneechbot verify: test report for AbuseIPDB's test address."})
 	_, err := c.Report(ctx, reportTestIP, []int{18, 22}, comment, sample[0].Time)
 	switch {
 	case err == nil:

@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/detect"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/detect"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 const (
@@ -411,6 +411,21 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 	budget := r.Cfg.MaxChecksPerDay - n
 	if budget <= 0 {
 		return nil
+	}
+	// AbuseIPDB's own count, from the last response's headers: other tools
+	// using the same key spend it too.
+	q, err := r.Store.Quotas(ctx)
+	if err != nil {
+		return err
+	}
+	if cq, ok := q[abuseipdb.EndpointCheck]; ok && cq.Limit > 0 && cq.ResetAt.After(now) {
+		if cq.Remaining <= 0 {
+			r.mu.Lock()
+			r.checkPaused = cq.ResetAt
+			r.mu.Unlock()
+			return nil
+		}
+		budget = min(budget, cq.Remaining)
 	}
 	ips, err := r.Store.IPsNeedingEnrichment(ctx, now.Add(-r.Cfg.EnrichTTL.D()), now.Add(-7*24*time.Hour), 20)
 	if err != nil {

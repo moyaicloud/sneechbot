@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moyaicloud/abusedbip-bot/internal/config"
-	"github.com/moyaicloud/abusedbip-bot/internal/event"
-	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
-	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/config"
+	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 var now = time.Date(2026, 12, 3, 14, 30, 0, 0, time.UTC)
@@ -149,7 +149,7 @@ func TestListenPortInUse(t *testing.T) {
 	}
 	defer ln.Close()
 	err = s.ListenAndServe(context.Background(), ln.Addr().String())
-	if err == nil || !strings.Contains(err.Error(), "ABUSEBOT_WEB_PORT") || !strings.Contains(err.Error(), ln.Addr().String()) {
+	if err == nil || !strings.Contains(err.Error(), "SNEECHBOT_WEB_PORT") || !strings.Contains(err.Error(), ln.Addr().String()) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -162,14 +162,14 @@ func TestPendingReportExplainsWait(t *testing.T) {
 	s.d.SendTime = func(rep store.Report, last time.Time) time.Time { return last.Add(time.Hour) }
 
 	_, body := get(t, s, "/")
-	for _, want := range []string{"quiet for 1 hour (or active for 24 hours)", "Last activity", "10m ago", "in 50m",
+	for _, want := range []string{"quiet for 6 hours (or active for 24 hours)", "Last activity", "10m ago", "in 50m",
 		"at the latest in 24h"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("queue missing %q", want)
 		}
 	}
 	_, body = get(t, s, "/ip/45.135.232.11")
-	for _, want := range []string{"Waiting for the attack to stop", "quiet for 1 hour: <span", "in 50m",
+	for _, want := range []string{"Waiting for the attack to stop", "quiet for 6 hours: <span", "in 50m",
 		"sent 24 hours after it began"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("ip page missing %q", want)
@@ -177,6 +177,29 @@ func TestPendingReportExplainsWait(t *testing.T) {
 	}
 	if strings.Contains(body, "0 events from") {
 		t.Error("pending report shows an event count of 0")
+	}
+}
+
+func TestFirewallOnDashboard(t *testing.T) {
+	s, st := newServer(t, "")
+	ctx := context.Background()
+	ip := netip.MustParseAddr("45.135.232.60")
+	for i, port := range []int{3389, 3389, 24521} {
+		_ = st.InsertEvent(ctx, event.Event{Time: now.Add(-time.Duration(i+1) * time.Minute), IP: ip,
+			Source: event.SourceUFW, Kind: event.KindBlocked, Port: port, Detail: "TCP"})
+	}
+	_, body := get(t, s, "/")
+	for _, want := range []string{"Ports blocked by the firewall", "3389/rdp", `class="swatch s4"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview missing %q", want)
+		}
+	}
+	_, body = get(t, s, "/ip/45.135.232.60")
+	for _, want := range []string{"blocked by firewall", "3389/rdp",
+		"Firewall (UFW): 10 different blocked ports within 24 hours. Repeated attempts on the same port are never reported on their own."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ip page missing %q", want)
+		}
 	}
 }
 

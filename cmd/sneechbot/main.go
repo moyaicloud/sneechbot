@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -132,7 +133,16 @@ func allowListed(b *bool) string {
 	return "no"
 }
 
+// loadEnvBeside loads the sneechbot.env next to the config file, as the
+// systemd unit does, so commands run by hand see the same API key.
+func loadEnvBeside(cfgPath string) {
+	if err := config.LoadEnvFile(filepath.Join(filepath.Dir(cfgPath), "sneechbot.env")); err != nil {
+		fmt.Fprintln(os.Stderr, "warning:", err)
+	}
+}
+
 func loadForAPI(cfgPath string) (*config.Config, *abuseipdb.Client, error) {
+	loadEnvBeside(cfgPath)
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, nil, err
@@ -144,6 +154,7 @@ func loadForAPI(cfgPath string) (*config.Config, *abuseipdb.Client, error) {
 }
 
 func verify(cfgPath string, testReport bool) error {
+	loadEnvBeside(cfgPath)
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err

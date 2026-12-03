@@ -53,7 +53,6 @@ It takes about 30–45 minutes.
 - **A Linux server** (a VPS or a machine at home), running **Ubuntu 22.04 or 24.04**, or **Debian 12 or 13**. Other distributions are covered briefly in [Appendix B](#appendix-b-other-linux-distributions). 1 GB of RAM is plenty: sneechbot uses about 20–40 MB.
 - **SSH access** to it, as `root` or as a user that can use `sudo`.
 - **An AbuseIPDB account.** Step 4 creates one if you don't have it.
-- **The sneechbot source code:** the Git repository URL. If the repository is private, you'll also need a way to sign in to GitHub from the server (see step 7).
 - **Optional:** a domain on Cloudflare, only if you later want to open the dashboard through a Cloudflare Tunnel.
 
 ---
@@ -401,14 +400,12 @@ go version
 ### 7.2 Download the code
 
 ```bash
-git clone <repository-url> ~/sneechbot
+git clone https://github.com/moyaicloud/sneechbot.git ~/sneechbot
 ```
 
 ```bash
 cd ~/sneechbot
 ```
-
-**If the repository is private,** GitHub asks for a username and password. Use your GitHub username, and a **personal access token** as the password. Create one at GitHub → Settings → Developer settings → Personal access tokens, with read access to the repository.
 
 ### 7.3 Build and install
 
@@ -665,7 +662,7 @@ If Docker is already on your server, you can run sneechbot in a container instea
 **Set it up:**
 
 ```bash
-git clone <repository-url> ~/sneechbot && cd ~/sneechbot
+git clone https://github.com/moyaicloud/sneechbot.git ~/sneechbot && cd ~/sneechbot
 ```
 
 ```bash

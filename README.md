@@ -68,7 +68,7 @@ fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2
 <summary><b>systemd</b> (needs <a href="docs/SETUP.md#71-install-go">Go 1.26+</a>, <code>make</code> and <code>git</code>)</summary>
 
 ```bash
-git clone <repository-url> sneechbot && cd sneechbot
+git clone https://github.com/moyaicloud/sneechbot.git && cd sneechbot
 ```
 
 ```bash
@@ -97,7 +97,7 @@ sudo systemctl enable --now sneechbot
 <summary><b>Docker Compose</b></summary>
 
 ```bash
-git clone <repository-url> sneechbot && cd sneechbot
+git clone https://github.com/moyaicloud/sneechbot.git && cd sneechbot
 ```
 
 ```bash

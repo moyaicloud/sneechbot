@@ -48,5 +48,25 @@ services:
         max-size: 10m
         max-file: "3"
 
+  # Optional: publish the dashboard through a Cloudflare Tunnel.
+  # Only started with: docker compose --profile tunnel up -d
+  # Put the tunnel token in .env as CLOUDFLARE_TUNNEL_TOKEN, and protect the
+  # hostname with Cloudflare Access first. See docs/cloudflare-tunnel.md.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: sneechbot-cloudflared
+    profiles: [tunnel]
+    restart: unless-stopped
+    # Host networking, like sneechbot, so http://localhost:8080 in the
+    # tunnel's route reaches the dashboard on the host's 127.0.0.1.
+    network_mode: host
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 volumes:
   sneechbot-data:

@@ -280,9 +280,12 @@ Internet-wide research scanners (Censys, Shodan and similar) that probe several 
 
 ### Reaching the dashboard
 
-Keep the dashboard on `127.0.0.1` and either:
-- use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080 (use your port in place of the second 8080 if you changed it); or
-- put it behind your existing reverse proxy (nginx, Caddy, Traefik) with TLS and set `SNEECHBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
+Keep the dashboard on `127.0.0.1`, then pick one of these:
+- **SSH tunnel:** `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080 (use your port in place of the second 8080 if you changed it).
+- **Your own reverse proxy:** put it behind nginx, Caddy or Traefik with TLS and set `SNEECHBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
+- **Cloudflare Tunnel:** publish it behind a Cloudflare Access login, with no open port needed. The step-by-step guide is [docs/cloudflare-tunnel.md](docs/cloudflare-tunnel.md), and `docker compose --profile tunnel up -d` starts the connector for Docker installs.
+
+When the dashboard is opened through Cloudflare and no login protects it (neither Cloudflare Access nor `SNEECHBOT_WEB_PASSWORD`), every page shows an **Open to the internet** warning.
 
 ## How it works
 

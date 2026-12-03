@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,6 +65,8 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		event.RuleSSHScan:  {Threshold: src.SSH.ScanThreshold, Window: src.SSH.Window.D()},
 		event.RuleFail2ban: {Threshold: 1, Window: time.Hour},
 		event.RuleHoneypot: HoneypotRule(&src.Honeypot),
+		// Firewall: distinct blocked ports only; repeats on one port never fire.
+		event.RuleUFW: {Window: src.UFW.Window.D(), MinPorts: src.UFW.MinPorts},
 	}, cfg.IgnorePrefixes, cfg.Testing.AllowPrivateIPs)
 
 	var api reporter.API
@@ -155,10 +158,8 @@ func (a *App) Run(ctx context.Context) error {
 	src := a.Cfg.Sources
 	// Before any source or the pipeline runs: the detector is not safe for
 	// concurrent use.
-	if src.Honeypot.Enabled {
-		if err := a.ReplayHoneypot(ctx); err != nil && ctx.Err() == nil {
-			a.Log.Error("restore honeypot state", "err", err)
-		}
+	if err := a.Replay(ctx); err != nil && ctx.Err() == nil {
+		a.Log.Error("restore detector state", "err", err)
 	}
 	if src.SSH.Enabled {
 		a.Health.Set(event.SourceSSH, false, "starting")
@@ -171,6 +172,12 @@ func (a *App) Run(ctx context.Context) error {
 		f := &sources.Fail2ban{Cfg: &src.Fail2ban, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "fail2ban"), Now: now}
 		start("fail2ban", f.Run)
+	}
+	if src.UFW.Enabled {
+		a.Health.Set(event.SourceUFW, false, "starting")
+		u := &sources.UFW{Cfg: &src.UFW, Out: a.Events, Health: a.Health, Offsets: a.Store,
+			Logger: a.Log.With("source", "ufw"), Now: now}
+		start("ufw", u.Run)
 	}
 	if src.Honeypot.Enabled {
 		a.Health.Set(event.SourceHoneypot, true, "")
@@ -228,7 +235,7 @@ func (a *App) logStartup() {
 		mode = "dry run (nothing is sent to AbuseIPDB)"
 	}
 	a.Log.Info("abusebot started", "version", a.Version, "mode", mode,
-		"ssh", c.Sources.SSH.Enabled, "fail2ban", c.Sources.Fail2ban.Enabled,
+		"ssh", c.Sources.SSH.Enabled, "fail2ban", c.Sources.Fail2ban.Enabled, "ufw", c.Sources.UFW.Enabled,
 		"honeypot_ports", len(c.Sources.Honeypot.Ports)*boolInt(c.Sources.Honeypot.Enabled),
 		"db", c.Storage.Path)
 	if c.Testing.AllowPrivateIPs {
@@ -239,17 +246,45 @@ func (a *App) logStartup() {
 	}
 }
 
-// replayLimit caps how many stored honeypot events are replayed at startup.
+// replayLimit caps how many stored events of one source are replayed at
+// startup.
 const replayLimit = 100_000
 
-// ReplayHoneypot feeds the honeypot events of the last window back into the
-// detector, so a restart does not reset its counts: an address that hit one
-// port before the restart and another after is still reported. Addresses
-// already reported stay in cooldown (Reporter.Trigger checks), so nothing is
-// reported twice.
-func (a *App) ReplayHoneypot(ctx context.Context) error {
-	h := &a.Cfg.Sources.Honeypot
-	rows, err := a.Store.EventsBySource(ctx, event.SourceHoneypot, a.Now().Add(-h.Window.D()), replayLimit)
+// Replay feeds the stored events of the sources with long windows (the
+// honeypot and the firewall, 24 h by default) back into the detector, so a
+// restart does not reset their counts: an address that hit some ports before
+// the restart and more after is still reported. Addresses already reported
+// stay in cooldown (Reporter.Trigger checks), so nothing is reported twice.
+func (a *App) Replay(ctx context.Context) error {
+	src := &a.Cfg.Sources
+	if h := &src.Honeypot; h.Enabled {
+		err := a.replay(ctx, event.SourceHoneypot, h.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
+			p, ok := sources.HoneypotPortConfig(r.Port, h.Ports)
+			if !ok {
+				return event.Event{}, false // the port is no longer a decoy
+			}
+			return event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleHoneypot,
+				Port: r.Port, Detail: r.Detail, Categories: sources.HoneypotCategories(p, r.Kind)}, true
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if u := &src.UFW; u.Enabled {
+		return a.replay(ctx, event.SourceUFW, u.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
+			if slices.Contains(u.IgnorePorts, r.Port) {
+				return event.Event{}, false
+			}
+			return event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleUFW,
+				Port: r.Port, Detail: r.Detail, Categories: u.Categories}, true
+		})
+	}
+	return nil
+}
+
+func (a *App) replay(ctx context.Context, source string, window time.Duration,
+	build func(store.EventRow, netip.Addr) (event.Event, bool)) error {
+	rows, err := a.Store.EventsBySource(ctx, source, a.Now().Add(-window), replayLimit)
 	if err != nil {
 		return err
 	}
@@ -260,13 +295,11 @@ func (a *App) ReplayHoneypot(ctx context.Context) error {
 		if err != nil || a.Detector.IsIgnored(ip) {
 			continue
 		}
-		p, ok := sources.HoneypotPortConfig(r.Port, h.Ports)
+		ev, ok := build(r, ip)
 		if !ok {
-			continue // the port is no longer a decoy
+			continue
 		}
 		ips[r.IP] = true
-		ev := event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleHoneypot,
-			Port: r.Port, Detail: r.Detail, Categories: sources.HoneypotCategories(p, r.Kind)}
 		if t := a.Detector.Observe(ev); t != nil {
 			if err := a.Reporter.Trigger(ctx, t); err != nil {
 				return err
@@ -276,11 +309,11 @@ func (a *App) ReplayHoneypot(ctx context.Context) error {
 	}
 	a.tracked.Store(int64(a.Detector.Tracked()))
 	if len(rows) > 0 {
-		a.Log.Info("restored honeypot state", "events", len(rows), "addresses", len(ips),
-			"window", h.Window.D().String(), "over_threshold", queued)
+		a.Log.Info("restored detector state", "source", source, "events", len(rows), "addresses", len(ips),
+			"window", window.String(), "over_threshold", queued)
 	}
 	if len(rows) == replayLimit {
-		a.Log.Warn("honeypot replay hit its limit; only the newest events were restored", "limit", replayLimit)
+		a.Log.Warn("replay hit its limit; only the newest events were restored", "source", source, "limit", replayLimit)
 	}
 	return nil
 }
@@ -370,6 +403,11 @@ func (a *App) maintenance(ctx context.Context) error {
 		ev, rep, err := a.Store.Prune(ctx,
 			now.AddDate(0, 0, -a.Cfg.Storage.RetentionDays),
 			now.AddDate(0, 0, -a.Cfg.Storage.ReportRetentionDays))
+		if u := a.Cfg.Sources.UFW; err == nil && u.Enabled {
+			var n int64
+			n, err = a.Store.PruneSourceEvents(ctx, event.SourceUFW, now.AddDate(0, 0, -u.RetentionDays))
+			ev += n
+		}
 		if err != nil {
 			a.Log.Error("prune", "err", err)
 		} else if ev+rep > 0 {

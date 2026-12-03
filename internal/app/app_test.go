@@ -88,7 +88,7 @@ func TestReplayHoneypotSurvivesRestart(t *testing.T) {
 		}
 	}
 
-	if err := a.ReplayHoneypot(ctx); err != nil {
+	if err := a.Replay(ctx); err != nil {
 		t.Fatal(err)
 	}
 	got := pendingIPs(t, a)
@@ -108,5 +108,36 @@ func TestReplayHoneypotSurvivesRestart(t *testing.T) {
 	a.HandleBatch(ctx, []event.Event{hit("45.135.232.12", 0, 2323, event.KindConnect)})
 	if _, ok := pendingIPs(t, a)["45.135.232.12"]; ok {
 		t.Fatal("C was reported on a single hit in the window")
+	}
+}
+
+func TestUFWScanSurvivesRestart(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	blocked := func(ip string, ago time.Duration, port int) event.Event {
+		return event.Event{Time: now.Add(-ago), IP: netip.MustParseAddr(ip), Source: event.SourceUFW,
+			Kind: event.KindBlocked, Rule: event.RuleUFW, Port: port, Detail: "TCP"}
+	}
+	var evs []event.Event
+	for i := 0; i < 9; i++ { // the scanner: 9 different ports before the restart
+		evs = append(evs, blocked("45.135.232.20", time.Duration(20-i)*time.Hour, 1000+i))
+	}
+	for i := 0; i < 50; i++ { // a client retrying one port
+		evs = append(evs, blocked("45.135.232.21", time.Duration(i)*time.Minute, 8080))
+	}
+	if err := a.Store.InsertEvents(ctx, evs); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Replay(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := pendingIPs(t, a); len(got) != 0 {
+		t.Fatalf("pending after replay = %v", got)
+	}
+	a.HandleBatch(ctx, []event.Event{blocked("45.135.232.20", 0, 3389), blocked("45.135.232.21", 0, 8080)})
+	got := pendingIPs(t, a)
+	if len(got) != 1 || len(got["45.135.232.20"]) != 1 || got["45.135.232.20"][0] != 14 {
+		t.Fatalf("pending = %v, want only the scanner with category 14", got)
 	}
 }

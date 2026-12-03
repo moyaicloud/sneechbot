@@ -180,6 +180,29 @@ func TestPendingReportExplainsWait(t *testing.T) {
 	}
 }
 
+func TestFirewallOnDashboard(t *testing.T) {
+	s, st := newServer(t, "")
+	ctx := context.Background()
+	ip := netip.MustParseAddr("45.135.232.60")
+	for i, port := range []int{3389, 3389, 24521} {
+		_ = st.InsertEvent(ctx, event.Event{Time: now.Add(-time.Duration(i+1) * time.Minute), IP: ip,
+			Source: event.SourceUFW, Kind: event.KindBlocked, Port: port, Detail: "TCP"})
+	}
+	_, body := get(t, s, "/")
+	for _, want := range []string{"Ports blocked by the firewall", "3389/rdp", `class="swatch s4"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview missing %q", want)
+		}
+	}
+	_, body = get(t, s, "/ip/45.135.232.60")
+	for _, want := range []string{"blocked by firewall", "3389/rdp",
+		"Firewall (UFW): 10 different blocked ports within 24 hours. Repeated attempts on the same port are never reported on their own."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ip page missing %q", want)
+		}
+	}
+}
+
 func TestWindowText(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		24 * time.Hour: "24 hours", time.Hour: "1 hour", 10 * time.Minute: "10 minutes",

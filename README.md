@@ -13,6 +13,7 @@ It is a single Go binary. It needs no runtime, makes no outbound calls except to
 | **SSH logs** (`auth.log` or journald) | Failed logins, non-existent users, abandoned authentication | 5 in 10 min | 18 Brute-Force, 22 SSH |
 | | Scanners: no SSH banner, bad protocol, no matching key exchange | 3 in 10 min | 14 Port Scan, 22 SSH |
 | **fail2ban** (`fail2ban.log`) | Every `Ban` (not `Restore Ban` or `Unban`) | 1 | Per jail: `sshd` → 18,22; `nginx-botsearch` → 19,21; `postfix*` → 11,18; others → 15 |
+| **Firewall (UFW)** (`ufw.log` or the kernel journal) | New connection attempts UFW blocked (TCP SYN, UDP probes). Stray packets of old connections and UDP replies are ignored. | 10 **different** ports in 24 h. Repeated hits on one port are never reported on their own. | 14 Port Scan |
 | **Built-in honeypot** | Connections to decoy ports (default 2222, 2323, 5555) | 2 different ports, or 3 connections, in 24 h. A login attempt at the fake telnet prompt counts on its own. One hit on one port is never reported. | 14 Port Scan plus 22 SSH or 23 IoT, per port; 18 Brute-Force for a login attempt |
 
 **Each report waits until the attack is over**, so it can describe all of it. When an address crosses a threshold, its report is queued and held:
@@ -203,6 +204,25 @@ sudo ufw allow 2323/tcp
 sudo ufw allow 5555/tcp
 ```
 
+### Firewall (UFW)
+
+UFW must log what it blocks. Logging is on at the `low` level once UFW is enabled. Check with `sudo ufw status verbose`, and turn it on with:
+
+```bash
+sudo ufw logging low
+```
+
+The bot reads `/var/log/ufw.log`, which `rsyslog` writes. Without rsyslog (Debian 12, for example), set `sources.ufw.mode: journald`; that needs the systemd install.
+
+What counts:
+- **Only new inbound connection attempts:** a TCP `SYN` without `ACK`, or a UDP packet that is not a reply. Packets of connections UFW has already forgotten (`ACK`, `RST`, `FIN`) are not attacks and are ignored. So are UDP packets from ports below 1024 (DNS, NTP and QUIC replies), broadcast and multicast.
+- **Retransmits are one attempt:** a scanner resending to the same port within a minute counts once.
+- **When to report:** an address is reported once it hits `min_ports` (10) **different** ports within `window` (24 h). An address that keeps trying one port, such as an old client or a retrying app, is recorded and shown on the dashboard but never reported for that alone. If you closed a service that clients still try, add its port to `ignore_ports`.
+
+**Counts are a sample.** UFW rate-limits its own log: at the default level it writes only a few lines a minute, in short bursts. The bot therefore sees a sample of what is blocked, and reports say "at least N blocked connection attempts". Persistent scanners still pass 10 ports within the day. Higher levels in `man ufw` (LOGGING) log more, but they also log allowed traffic.
+
+Firewall events are kept for 14 days (`retention_days`), because a busy firewall logs far more than the other sources.
+
 ### When the honeypot reports
 
 A single connection to one decoy port is recorded and shown on the dashboard, but **never reported on its own**. Research scanners, retries and stray clients do exactly that. An address is reported once, within `window` (24 h), it does any one of these:
@@ -232,7 +252,8 @@ Keep the dashboard on `127.0.0.1` and either:
 
 ```
 auth.log / journald ─┐
-fail2ban.log ────────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
+fail2ban.log ────────┤
+ufw.log / kernel ────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
 honeypot ports ──────┘     │      (threshold within     (waits for (cooldown, daily budget,
                            │       a window, per IP)    1 h quiet,  retries, 429 pauses)
                            │                            max 24 h)
@@ -267,6 +288,8 @@ How each part works:
 | Source shows **Down**: `permission denied` | The bot's user needs read access to the log. Check with `stat /var/log/auth.log`. Docker: set `group_add` to the file's group ID. systemd: `SupplementaryGroups=` in the unit. |
 | SSH shows **Down**: `no such file` | No `auth.log`, as on journald-only systems. Use `mode: journald` (systemd install) or install `rsyslog`. |
 | Bot exits with `dashboard cannot listen on …: address already in use` | Another app uses the dashboard port. Set `ABUSEBOT_WEB_PORT` or change `web.listen`. |
+| UFW shows **Down**: `no such file` | No `/var/log/ufw.log`. Turn logging on (`sudo ufw logging low`), install `rsyslog`, or use `sources.ufw.mode: journald` (systemd install). If you don't use UFW, set `sources.ufw.enabled: false`. |
+| UFW shows few events | UFW logs only a sample (a few lines a minute) at its default level. That is expected; see [Firewall (UFW)](#firewall-ufw). |
 | Honeypot port **Down**: `address already in use` | Something else uses that port. Pick another in `sources.honeypot.ports`. |
 | Banner: **Reporting paused** | The daily budget or AbuseIPDB quota is used up, or the key was rejected. Queued reports go out automatically afterwards. |
 | Nothing is reported | Check that the source is **Up** on the dashboard and counting events, then `ignore`, the thresholds and `dry_run`. Addresses below the threshold are stored but not reported: look them up on the IP page (`/ip/<address>`). |

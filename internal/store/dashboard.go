@@ -186,9 +186,14 @@ func (s *Store) TopInfo(ctx context.Context, column string, since time.Time, lim
 
 // TopHoneypotPorts counts honeypot connections per port since t.
 func (s *Store) TopHoneypotPorts(ctx context.Context, since time.Time, limit int) ([]NamedCount, error) {
+	return s.TopPorts(ctx, "honeypot", since, limit)
+}
+
+// TopPorts counts events from source per destination port.
+func (s *Store) TopPorts(ctx context.Context, source string, since time.Time, limit int) ([]NamedCount, error) {
 	return s.namedCounts(ctx,
-		`SELECT CAST(port AS TEXT), COUNT(*) AS n FROM events WHERE source = 'honeypot' AND ts >= ?
-		 GROUP BY port ORDER BY n DESC LIMIT ?`, unix(since), limit)
+		`SELECT CAST(port AS TEXT), COUNT(*) AS n FROM events WHERE source = ? AND ts >= ? AND port > 0
+		 GROUP BY port ORDER BY n DESC LIMIT ?`, source, unix(since), limit)
 }
 
 // TopJails counts fail2ban bans per jail since t.

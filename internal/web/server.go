@@ -23,6 +23,7 @@ import (
 	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
 	"github.com/moyaicloud/abusedbip-bot/internal/config"
 	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/ports"
 	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
 	"github.com/moyaicloud/abusedbip-bot/internal/store"
 )
@@ -350,6 +351,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		{"fail2ban jails", "No fail2ban bans recorded.", func() ([]store.NamedCount, error) {
 			return s.d.Store.TopJails(ctx, since, 8)
 		}, plain},
+		{"Ports blocked by the firewall", "No blocked connection attempts logged by UFW.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopPorts(ctx, event.SourceUFW, since, 8)
+		}, func(port string) (string, string, string) {
+			n, _ := strconv.Atoi(port)
+			return ports.Label(n), "", ""
+		}},
 	}
 	for _, sp := range specs {
 		items, err := sp.load()
@@ -496,6 +503,10 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 	}
 	if seen[event.SourceFail2ban] && src.Fail2ban.Enabled {
 		out = append(out, "fail2ban: every ban.")
+	}
+	if u := src.UFW; seen[event.SourceUFW] && u.Enabled {
+		out = append(out, fmt.Sprintf("Firewall (UFW): %d different blocked ports within %s. "+
+			"Repeated attempts on the same port are never reported on their own.", u.MinPorts, windowText(u.Window.D())))
 	}
 	if h := src.Honeypot; seen[event.SourceHoneypot] && h.Enabled {
 		var any []string

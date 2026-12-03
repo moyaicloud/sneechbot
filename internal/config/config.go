@@ -89,6 +89,31 @@ type Sources struct {
 	SSH      SSH      `yaml:"ssh"`
 	Fail2ban Fail2ban `yaml:"fail2ban"`
 	Honeypot Honeypot `yaml:"honeypot"`
+	UFW      UFW      `yaml:"ufw"`
+}
+
+// UFW configures the firewall source: new connection attempts that UFW
+// blocked, read from its log. An address is reported as a port scanner once
+// it hits MinPorts different blocked ports within Window; repeated hits on
+// the same port never count on their own.
+type UFW struct {
+	Enabled    bool     `yaml:"enabled"`
+	Mode       string   `yaml:"mode"` // file | journald
+	Path       string   `yaml:"path"`
+	Journalctl string   `yaml:"journalctl"`
+	FromStart  bool     `yaml:"from_start"`
+	MinPorts   int      `yaml:"min_ports"`
+	Window     Duration `yaml:"window"`
+	Categories []int    `yaml:"categories"`
+	// IncludeUDP also counts UDP probes (not replies, which come from
+	// low or well-known source ports).
+	IncludeUDP bool `yaml:"include_udp"`
+	// IgnorePorts lists destination ports whose blocks never count, e.g. a
+	// service you closed that old clients still try.
+	IgnorePorts []int `yaml:"ignore_ports"`
+	// RetentionDays keeps firewall events shorter than other events: a
+	// busy firewall logs far more.
+	RetentionDays int `yaml:"retention_days"`
 }
 
 // SSH configures the sshd log source.
@@ -219,6 +244,17 @@ func Default() *Config {
 					"pure-ftpd":       {5, 18},
 				},
 				DefaultCategories: []int{15},
+			},
+			UFW: UFW{
+				Enabled:       true,
+				Mode:          "file",
+				Path:          "/var/log/ufw.log",
+				Journalctl:    "journalctl",
+				MinPorts:      10,
+				Window:        Duration(24 * time.Hour),
+				Categories:    []int{14}, // Port Scan
+				IncludeUDP:    true,
+				RetentionDays: 14,
 			},
 			Honeypot: Honeypot{
 				Enabled: true,
@@ -413,6 +449,37 @@ func (c *Config) Validate() error {
 			checkCats(add, "sources.fail2ban.jails."+jail, cats)
 		}
 		checkCats(add, "sources.fail2ban.default_categories", f.DefaultCategories)
+	}
+
+	u := &c.Sources.UFW
+	if u.Enabled {
+		switch u.Mode {
+		case "file":
+			if u.Path == "" {
+				add("sources.ufw.path is required in file mode")
+			}
+		case "journald":
+			if u.Journalctl == "" {
+				add("sources.ufw.journalctl is required in journald mode")
+			}
+		default:
+			add("sources.ufw.mode must be file or journald")
+		}
+		if u.MinPorts < 5 {
+			add("sources.ufw.min_ports must be at least 5: a client retrying a few closed ports is not a port scan")
+		}
+		if u.Window.D() < time.Minute || u.Window.D() > 7*24*time.Hour {
+			add("sources.ufw.window must be between 1m and 168h (7 days)")
+		}
+		if u.RetentionDays < 1 || time.Duration(u.RetentionDays)*24*time.Hour <= u.Window.D() {
+			add("sources.ufw.retention_days must be at least 1 and longer than sources.ufw.window")
+		}
+		for _, p := range u.IgnorePorts {
+			if p < 1 || p > 65535 {
+				add("sources.ufw.ignore_ports: port %d out of range", p)
+			}
+		}
+		checkCats(add, "sources.ufw.categories", u.Categories)
 	}
 
 	h := &c.Sources.Honeypot

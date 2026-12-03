@@ -72,6 +72,23 @@ sources:
     default_categories: [15] # Hacking
     ignore_jails: []
 
+  # Firewall: new connection attempts that UFW blocked. An address is reported
+  # as a port scanner once it hits min_ports DIFFERENT blocked ports within
+  # `window`. Hitting the same port again and again never counts on its own
+  # (retries, old clients, monitoring). Stray packets of old connections
+  # (ACK/RST/FIN) and UDP replies are ignored. UFW must log blocked packets:
+  # `sudo ufw logging low` (the default once enabled).
+  ufw:
+    enabled: true
+    mode: file                # file | journald (kernel journal: `journalctl -k`)
+    path: /var/log/ufw.log    # needs rsyslog; or use mode: journald
+    min_ports: 10             # at least 5
+    window: 24h
+    categories: [14]          # Port Scan
+    include_udp: true         # also count UDP probes (not replies)
+    ignore_ports: []          # e.g. [8443] for a service you closed that clients still try
+    retention_days: 14        # firewall events are many: keep them shorter than others
+
   honeypot:
     enabled: true
     listen: ""               # bind address; "" = all interfaces

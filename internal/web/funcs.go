@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/ports"
 	"github.com/moyaicloud/abusedbip-bot/internal/sources"
 )
 
@@ -18,6 +19,7 @@ func (s *Server) funcs() template.FuncMap {
 		"catName":       abuseipdb.CategoryName,
 		"comma":         commaAny,
 		"portLabel":     s.portLabel,
+		"eventPort":     s.eventPort,
 		"ago":           func(t time.Time) string { return ago(t, s.d.Now()) },
 		"after":         func(t time.Time) bool { return t.After(s.d.Now()) },
 		"ts":            fmtTime,
@@ -202,6 +204,8 @@ func kindLabel(kind string) string {
 		return "scan"
 	case "ban":
 		return "fail2ban ban"
+	case "blocked":
+		return "blocked by firewall"
 	case "connect":
 		return "connected"
 	case "probe":
@@ -224,6 +228,15 @@ func sourceSlot(src string) int {
 
 func (s *Server) portLabel(port int) string {
 	return sources.PortLabel(port, s.d.Cfg.Sources.Honeypot.Ports)
+}
+
+// eventPort labels an event's port: the decoy's name for the honeypot, the
+// usual service otherwise ("3389/rdp").
+func (s *Server) eventPort(source string, port int) string {
+	if source == "honeypot" {
+		return s.portLabel(port)
+	}
+	return ports.Label(port)
 }
 
 // dict builds a map for passing several values to a sub-template.

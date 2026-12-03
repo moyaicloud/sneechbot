@@ -1,7 +1,8 @@
 /* abusebot dashboard. Color roles follow a validated data-viz palette:
-   series slots 1-3 (ssh, fail2ban, honeypot) pass CVD and contrast checks on
-   both surfaces; light-mode orange/aqua sit under 3:1, so every chart ships a
-   legend and a table view. Status colors are reserved for state and always
+   series slots 1-4 (ssh, fail2ban, honeypot, ufw) pass the adjacent CVD and
+   contrast checks on both surfaces (they are only ever used as stacked bars,
+   never all-pairs); light-mode orange/aqua/yellow sit under 3:1, so every
+   chart ships a legend and a table view. Status colors are reserved for state and always
    come with an icon and a text label. */
 
 :root {
@@ -18,6 +19,7 @@
   --series-1: #257de0;
   --series-2: #f47230;
   --series-3: #00b894;
+  --series-4: #f2a600;
   --track: #cce3fd;
   --good: #0aac23;
   --good-text: #006c10;
@@ -51,6 +53,7 @@
     --series-1: #338ced;
     --series-2: #e76624;
     --series-3: #00a888;
+    --series-4: #d28e05;
     --track: #0e3d7e;
     --good-text: #53c556;
     --good-tint: #12301a;
@@ -156,6 +159,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 .chart .s1 { fill: var(--series-1); }
 .chart .s2 { fill: var(--series-2); }
 .chart .s3 { fill: var(--series-3); }
+.chart .s4 { fill: var(--series-4); }
 .chart .hit { fill: transparent; }
 .chart .mark { outline: none; cursor: default; }
 .chart .mark:hover path, .chart .mark:focus path { opacity: 0.78; }
@@ -166,6 +170,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 .swatch.s1, .key.s1 { background: var(--series-1); }
 .swatch.s2, .key.s2 { background: var(--series-2); }
 .swatch.s3, .key.s3 { background: var(--series-3); }
+.swatch.s4, .key.s4 { background: var(--series-4); }
 .tableview { margin-top: 8px; }
 .tableview summary { cursor: pointer; color: var(--link); font-size: 12px; width: max-content; }
 .tableview table { margin-top: 8px; }

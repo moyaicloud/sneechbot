@@ -710,6 +710,16 @@ func (s *Store) Quotas(ctx context.Context) (map[string]QuotaRow, error) {
 
 // Prune deletes events older than eventsBefore and finished reports older
 // than reportsBefore.
+// PruneSourceEvents deletes events from source older than before. Used to
+// keep high-volume sources (the firewall) for less time than the others.
+func (s *Store) PruneSourceEvents(ctx context.Context, source string, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ? AND source = ?`, unix(before), source)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *Store) Prune(ctx context.Context, eventsBefore, reportsBefore time.Time) (events, reports int64, err error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, unix(eventsBefore))
 	if err != nil {

@@ -183,3 +183,46 @@ func TestPortsIgnoredWithoutMinPorts(t *testing.T) {
 		t.Fatalf("ports counted for a rule without MinPorts: %+v", tr)
 	}
 }
+
+// The firewall rule fires on distinct ports only: hammering one port, however
+// often, never reports an address.
+func TestPortsOnlyRule(t *testing.T) {
+	d := New(map[string]Rule{event.RuleUFW: {Window: 24 * time.Hour, MinPorts: 10}}, nil, false)
+	blocked := func(ip string, at time.Duration, port int) event.Event {
+		return event.Event{IP: netip.MustParseAddr(ip), Rule: event.RuleUFW, Source: event.SourceUFW,
+			Kind: event.KindBlocked, Port: port, Time: t0.Add(at), Categories: []int{14}}
+	}
+	for i := 0; i < 500; i++ {
+		if tr := d.Observe(blocked("45.135.232.10", time.Duration(i)*time.Minute, 8080)); tr != nil {
+			t.Fatalf("one port fired after %d hits: %+v", i+1, tr)
+		}
+	}
+	for p := 1; p <= 9; p++ {
+		if tr := d.Observe(blocked("45.135.232.11", time.Duration(p)*time.Hour, 1000+p)); tr != nil {
+			t.Fatalf("fired at %d ports", p)
+		}
+	}
+	tr := d.Observe(blocked("45.135.232.11", 20*time.Hour, 3389))
+	if tr == nil || tr.Reason != "10 ports" || !tr.FirstSeen.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("10th port: %+v", tr)
+	}
+}
+
+func TestEvictsStaleSingleHitsWhenFull(t *testing.T) {
+	d := New(map[string]Rule{event.RuleUFW: {Window: 24 * time.Hour, MinPorts: 10}}, nil, false)
+	d.maxTracked = 3
+	hit := func(ip string, at time.Duration, port int) {
+		d.Observe(event.Event{IP: netip.MustParseAddr(ip), Rule: event.RuleUFW, Port: port, Time: t0.Add(at)})
+	}
+	hit("45.135.232.1", 0, 1)              // one-off
+	hit("45.135.232.2", 0, 1)              // comes back
+	hit("45.135.232.2", time.Minute, 2)    //
+	hit("45.135.232.3", 90*time.Minute, 1) // recent one-off
+	hit("45.135.232.4", 2*time.Hour, 1)    // table full: .1 is evicted
+	if d.Tracked() != 3 || d.Untracked != 0 {
+		t.Fatalf("tracked=%d untracked=%d", d.Tracked(), d.Untracked)
+	}
+	if _, ok := d.state[key{netip.MustParseAddr("45.135.232.2"), event.RuleUFW}]; !ok {
+		t.Fatal("a returning address was evicted")
+	}
+}

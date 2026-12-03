@@ -19,7 +19,7 @@ abuseipdb:
   # A report waits until the address has been quiet for quiet_period, so it
   # describes the whole attack with full statistics. An address that keeps
   # going is reported once it has been active for max_wait.
-  quiet_period: 1h
+  quiet_period: 6h
   max_wait: 24h
   pending_max_age: 24h     # drop a report still unsent this long after max_wait (e.g. limits)
   max_reports_per_day: 950 # the bot's own cap, under the free tier's 1,000 reports/day.

@@ -182,7 +182,7 @@ func TestOldSettleDelayWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "settle_delay") ||
-		c.AbuseIPDB.QuietPeriod.D() != time.Hour || c.AbuseIPDB.MaxWait.D() != 24*time.Hour {
+		c.AbuseIPDB.QuietPeriod.D() != 6*time.Hour || c.AbuseIPDB.MaxWait.D() != 24*time.Hour {
 		t.Fatalf("warnings=%v abuseipdb=%+v", c.Warnings, c.AbuseIPDB)
 	}
 }

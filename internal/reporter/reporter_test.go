@@ -248,20 +248,20 @@ func TestWaitsForQuiet(t *testing.T) {
 		}
 	}
 	lastAttack := clk.now()
-	// 59 minutes of quiet is not enough.
-	clk.add(59 * time.Minute)
+	// Just under 6 hours of quiet is not enough.
+	clk.add(6*time.Hour - time.Minute)
 	_ = r.ProcessDue(ctx)
 	if len(api.reports) != 0 {
-		t.Fatal("sent before an hour of quiet")
+		t.Fatal("sent before 6 hours of quiet")
 	}
 	// The dashboard's estimate agrees.
 	reps, _ := st.ReportsForIP(ctx, attacker)
-	if got := r.SendTime(reps[0], lastAttack); !got.Equal(lastAttack.Add(time.Hour)) {
-		t.Fatalf("SendTime = %v, want %v", got, lastAttack.Add(time.Hour))
+	if got := r.SendTime(reps[0], lastAttack); !got.Equal(lastAttack.Add(6 * time.Hour)) {
+		t.Fatalf("SendTime = %v, want %v", got, lastAttack.Add(6*time.Hour))
 	}
 	clk.add(2 * time.Minute)
 	if err := r.ProcessDue(ctx); err != nil || len(api.reports) != 1 {
-		t.Fatalf("not sent after an hour of quiet: %v %v", err, api.reports)
+		t.Fatalf("not sent after 6 hours of quiet: %v %v", err, api.reports)
 	}
 	if !api.times[0].Equal(start) {
 		t.Errorf("timestamp = %v, want the start of the activity %v", api.times[0], start)

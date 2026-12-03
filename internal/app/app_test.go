@@ -44,7 +44,8 @@ func newTestApp(t *testing.T) *App {
 
 func pendingIPs(t *testing.T, a *App) map[string][]int {
 	t.Helper()
-	due, err := a.Store.DuePending(context.Background(), time.Now().Add(time.Hour), 100)
+	// Every queued report, however long it still waits for quiet.
+	due, err := a.Store.DuePending(context.Background(), time.Now().Add(48*time.Hour), 100)
 	if err != nil {
 		t.Fatal(err)
 	}

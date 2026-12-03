@@ -17,7 +17,7 @@ It is a single Go binary. It needs no runtime, makes no outbound calls except to
 | **Built-in honeypot** | Connections to decoy ports (default 2222, 2323, 5555) | 2 different ports, or 3 connections, in 24 h. A login attempt at the fake telnet prompt counts on its own. One hit on one port is never reported. | 14 Port Scan plus 22 SSH or 23 IoT, per port; 18 Brute-Force for a login attempt |
 
 **Each report waits until the attack is over**, so it can describe all of it. When an address crosses a threshold, its report is queued and held:
-- it is sent once the address has been **quiet for 1 hour** (`quiet_period`);
+- it is sent once the address has been **quiet for 6 hours** (`quiet_period`);
 - an address that keeps going is reported once it has been **active for 24 hours** (`max_wait`, counted from its first event).
 
 Everything the address does in the meantime, on any source, goes into that one report. Each address is reported at most once per cooldown (24 h by default).
@@ -166,7 +166,7 @@ Everything is in [`config.example.yml`](config.example.yml), with every default 
 |---|---|
 | `abuseipdb.dry_run` | Start with `true`, switch to `false` when the reports look right. |
 | `abuseipdb.max_reports_per_day`, `max_checks_per_day` | The bot's own daily caps (950 each, under the free tier's 1,000). `abusebot verify report` prints your account's real limits; raise the caps if your account allows more. |
-| `abuseipdb.quiet_period`, `max_wait` | How long a report waits: until the address has been quiet this long (default 1h), or at most this long after its activity began (default 24h). Set `quiet_period: 0s` to send as soon as a threshold is crossed. |
+| `abuseipdb.quiet_period`, `max_wait` | How long a report waits: until the address has been quiet this long (default 6h), or at most this long after its activity began (default 24h). Set `quiet_period: 0s` to send as soon as a threshold is crossed. |
 | `ignore` | Your own IPs, office or VPN ranges, and anything that probes SSH for monitoring. |
 | `abuseipdb.redact` | Your domains, and your public IP if the server is behind cloud NAT. They never appear in a public report. |
 | `sources.ssh.path`, `mode` | The log is `/var/log/secure` on RHEL, Fedora and Alma. It is readable only by root there, so use `mode: journald` with the systemd install. |
@@ -255,7 +255,7 @@ auth.log / journald ─┐
 fail2ban.log ────────┤
 ufw.log / kernel ────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
 honeypot ports ──────┘     │      (threshold within     (waits for (cooldown, daily budget,
-                           │       a window, per IP)    1 h quiet,  retries, 429 pauses)
+                           │       a window, per IP)    6 h quiet,  retries, 429 pauses)
                            │                            max 24 h)
                            ▼                                         │
                         SQLite ◄─────────── lookups (/check) ◄───────┘

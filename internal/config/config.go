@@ -202,7 +202,7 @@ func Default() *Config {
 		AbuseIPDB: AbuseIPDB{
 			BaseURL:          "https://api.abuseipdb.com/api/v2/",
 			ReportCooldown:   Duration(24 * time.Hour),
-			QuietPeriod:      Duration(time.Hour),
+			QuietPeriod:      Duration(6 * time.Hour),
 			MaxWait:          Duration(24 * time.Hour),
 			PendingMaxAge:    Duration(24 * time.Hour),
 			MaxReportsPerDay: 950,

@@ -162,14 +162,14 @@ func TestPendingReportExplainsWait(t *testing.T) {
 	s.d.SendTime = func(rep store.Report, last time.Time) time.Time { return last.Add(time.Hour) }
 
 	_, body := get(t, s, "/")
-	for _, want := range []string{"quiet for 1 hour (or active for 24 hours)", "Last activity", "10m ago", "in 50m",
+	for _, want := range []string{"quiet for 6 hours (or active for 24 hours)", "Last activity", "10m ago", "in 50m",
 		"at the latest in 24h"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("queue missing %q", want)
 		}
 	}
 	_, body = get(t, s, "/ip/45.135.232.11")
-	for _, want := range []string{"Waiting for the attack to stop", "quiet for 1 hour: <span", "in 50m",
+	for _, want := range []string{"Waiting for the attack to stop", "quiet for 6 hours: <span", "in 50m",
 		"sent 24 hours after it began"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("ip page missing %q", want)

@@ -1,0 +1,53 @@
+[Unit]
+Description=abusebot - automatic AbuseIPDB reporter
+Documentation=https://www.abuseipdb.com/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=abusebot
+Group=abusebot
+# adm: read /var/log/auth.log and /var/log/fail2ban.log (Debian/Ubuntu).
+# systemd-journal: read the journal when sources.ssh.mode is journald.
+SupplementaryGroups=adm systemd-journal
+ExecStart=/usr/local/bin/abusebot -config /etc/abusebot/config.yml run
+EnvironmentFile=-/etc/abusebot/abusebot.env
+Environment=GOMEMLIMIT=96MiB
+StateDirectory=abusebot
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=5s
+
+# Honeypot ports below 1024 need this; nothing else is granted.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+UMask=0027
+
+# Resource limits for a small shared server
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

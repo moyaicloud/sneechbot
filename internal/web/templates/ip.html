@@ -1,0 +1,71 @@
+{{define "content"}}
+<h1 class="page-title"><span class="mono">{{.IP}}</span>
+  {{with .Info}}{{if .CountryCode}}<span class="sub"><span class="flag" aria-hidden="true">{{flag .CountryCode}}</span> {{country .CountryCode}}</span>{{end}}{{end}}
+</h1>
+<p class="actions"><a href="https://www.abuseipdb.com/check/{{.IP}}" target="_blank" rel="noopener noreferrer">View on AbuseIPDB ↗</a> · <a href="/ips">← All reported IPs</a></p>
+
+<div class="grid-2">
+  <section class="card">
+    <h2>AbuseIPDB lookup</h2>
+    {{with .Info}}
+    <div class="score-hero">
+      <span class="score score-lg score-{{scoreLevelInt .Score}}">{{.Score}}</span>
+      <span class="muted">confidence of abuse (0–100), from {{comma .TotalReports}} reports by {{comma .NumDistinctUsers}} users</span>
+    </div>
+    <dl class="facts">
+      <dt>Country</dt><dd>{{if .CountryCode}}<span class="flag" aria-hidden="true">{{flag .CountryCode}}</span> {{country .CountryCode}} ({{.CountryCode}}){{else}}—{{end}}</dd>
+      <dt>Network (ISP)</dt><dd>{{if .ISP}}{{.ISP}}{{else}}—{{end}}</dd>
+      <dt>Usage type</dt><dd>{{if .UsageType}}{{.UsageType}}{{else}}—{{end}}</dd>
+      <dt>Domain</dt><dd>{{if .Domain}}{{.Domain}}{{else}}—{{end}}</dd>
+      <dt>Hostnames</dt><dd class="wrap">{{if .Hostnames}}{{join .Hostnames ", "}}{{else}}—{{end}}</dd>
+      <dt>Tor exit node</dt><dd>{{if .IsTor}}Yes{{else}}No{{end}}</dd>
+      <dt>Allow-listed</dt><dd>{{if .IsWhitelisted}}{{if deref1 .IsWhitelisted}}Yes. AbuseIPDB treats this address as trusted.{{else}}No{{end}}{{else}}Unknown{{end}}</dd>
+      <dt>Last reported</dt><dd title="{{ts .LastReportedAt}}">{{ago .LastReportedAt}}</dd>
+      <dt>Looked up</dt><dd title="{{ts .CheckedAt}}">{{ago .CheckedAt}}</dd>
+    </dl>
+    {{else}}
+    <p class="muted">Not looked up yet. After a report is sent, the bot checks the address with AbuseIPDB (when an API key is set and <code>abuseipdb.enrich</code> is on) to fill in country, network and score.</p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <h2>Reports from this bot</h2>
+    {{range .Reports}}
+    <article class="report">
+      <div class="report-head">
+        {{template "status" .Status}}
+        <span title="{{ts .When}}">{{ts .When}}</span>
+        {{if .APIScore}}<span class="muted">· score at report time {{deref .APIScore}}</span>{{end}}
+      </div>
+      <div>{{template "cats" .Categories}} {{template "sources" .Sources}}</div>
+      {{if .Comment}}<blockquote class="comment">{{.Comment}}</blockquote>{{end}}
+      <div class="muted small">{{comma .EventCount}} events from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>
+      {{if .Error}}<div class="small error-text">{{.Error}}</div>{{end}}
+    </article>
+    {{else}}
+    <p class="muted">This bot has not reported the address.</p>
+    {{end}}
+  </section>
+</div>
+
+<section class="card">
+  <h2>Events <span class="sub">newest {{len .Events}}</span></h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Source</th><th scope="col">What</th><th scope="col">Port</th><th scope="col">Username</th><th scope="col">Detail</th></tr></thead>
+    <tbody>
+    {{range .Events}}
+      <tr>
+        <td class="nowrap">{{ts .Time}}</td>
+        <td>{{template "sources" (list .Source)}}</td>
+        <td>{{kindLabel .Kind}}</td>
+        <td class="num">{{if .Port}}{{portLabel .Port}}{{end}}</td>
+        <td class="mono">{{.Username}}</td>
+        <td class="mono wrap">{{if ne .Detail (kindLabel .Kind)}}{{.Detail}}{{end}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="6" class="empty">No stored events. Events older than the retention period are deleted.</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}

@@ -1,0 +1,231 @@
+# abusebot
+
+An automatic [AbuseIPDB](https://www.abuseipdb.com/) reporter for your own server, with a built-in web dashboard.
+
+abusebot watches for attacks, waits until an address has clearly misbehaved, and reports it to AbuseIPDB with a short, readable comment. The dashboard shows what it caught: country, network, abuse score, charts and API quota.
+
+It is a single Go binary. It needs no runtime, makes no outbound calls except to AbuseIPDB, and uses about **20–40 MB of RAM**, so it is comfortable on a small VPS that already runs other apps.
+
+## What it watches
+
+| Source | What counts | Default threshold | AbuseIPDB categories |
+|---|---|---|---|
+| **SSH logs** (`auth.log` or journald) | Failed logins, non-existent users, abandoned authentication | 5 in 10 min | 18 Brute-Force, 22 SSH |
+| | Scanners: no SSH banner, bad protocol, no matching key exchange | 3 in 10 min | 14 Port Scan, 22 SSH |
+| **fail2ban** (`fail2ban.log`) | Every `Ban` (not `Restore Ban` or `Unban`) | 1 | Per jail: `sshd` → 18,22; `nginx-botsearch` → 19,21; `postfix*` → 11,18; others → 15 |
+| **Built-in honeypot** | Any connection to a decoy port (default 2222, 2323, 5555) | 1 | 14 Port Scan plus 22 SSH or 23 IoT, per port |
+
+Events from the same address are merged into **one report**: the bot waits a short settle delay (2 min by default) before sending. Each address is reported at most once per cooldown (24 h by default).
+
+Example comment, as sent to AbuseIPDB (one line; wrapped here):
+
+```
+SSH brute-force: 11 failed login attempts between 2026-12-03 14:02:11 and 14:06:23 UTC;
+non-existent usernames tried: oracle, guest, ubuntu, git, test. Honeypot: unsolicited 1
+connection to unused port 2323/telnet at 2026-12-03 14:03:40 UTC; sent on 2323/telnet:
+"root\r\nxc3511\r\n". Banned by fail2ban (jail: sshd). Automated report by abusebot.
+```
+
+### Privacy safeguards
+
+- Reports never include raw log lines or the names of **real** accounts. Only usernames that do not exist on your server are listed, and you can turn that off with `include_usernames: none`.
+- The machine's hostname and interface addresses, plus anything you list under `abuseipdb.redact`, are replaced with `[redacted]`, including inside attacker-supplied text such as honeypot payloads. On cloud VMs behind NAT (AWS, GCP, Azure) the public IP is not on an interface, so add it to `redact`.
+- Private, loopback, link-local, CGNAT and documentation addresses are never reported. Add your own IPs and your uptime monitor to `ignore`.
+- Usernames are chosen by the attacker. The parser always takes the IP from the part of the line that sshd writes itself, so a crafted username cannot get an innocent address reported.
+
+## The dashboard
+
+Open `http://127.0.0.1:8080`. It listens on localhost by default; see [Reaching the dashboard](#reaching-the-dashboard).
+
+- **Overview**
+  - Reports today, this week and in total; the queue; events in the last 24 h; average abuse score.
+  - Reports per day (30 days) and events per hour by source (24 h). Both charts have hover tooltips and a table view.
+  - **Budget and quota**: your daily limits, and AbuseIPDB's own remaining quota and reset time.
+  - **Source health**: whether each log file or honeypot port is working, and when it last saw something.
+  - Top countries, networks, usage types, usernames tried, honeypot ports and fail2ban jails.
+  - Recent reports, with score, country, categories and a link to the address's AbuseIPDB page.
+- **Reported IPs**: filter by IP, source, category, country, minimum score or status.
+- **One IP**: the AbuseIPDB lookup (score, ISP, usage type, Tor, total reports), every report the bot sent with the **exact comment**, and the raw events.
+- **JSON**: `/api/stats.json` and `/api/reports.json` for scripts; `/healthz` for uptime checks (no login needed).
+
+The dashboard is read-only. It adapts to light and dark mode and refreshes itself every 30 s.
+
+## Quick start
+
+You need an AbuseIPDB account and an [API key](https://www.abuseipdb.com/account/api). The free tier allows 1,000 reports and 1,000 lookups a day; the bot stays under 950 of each by default.
+
+> **Start in dry-run mode.** The example config has `dry_run: true`. The bot detects and records everything, and the dashboard shows the exact comment of every report, but nothing is sent. When the reports look right, set `dry_run: false` and restart.
+
+### Option A: Docker Compose
+
+```bash
+git clone <this repo> abusebot && cd abusebot
+```
+
+```bash
+cp config.example.yml config.yml
+```
+
+```bash
+cp .env.example .env
+```
+
+Put your key in `.env` (`ABUSEIPDB_API_KEY=...`), review `config.yml`, then:
+
+```bash
+docker compose up -d --build
+```
+
+```bash
+docker compose logs -f
+```
+
+Notes:
+- The container uses **host networking**. Otherwise the honeypot would see Docker's gateway instead of the attacker, and the dashboard on `127.0.0.1:8080` would not be reachable from the host.
+- `/var/log` is mounted read-only as a whole directory, so log rotation keeps working.
+- The container runs as a non-root user in group 4 (`adm`), which can read `auth.log` and `fail2ban.log` on Debian and Ubuntu. If your logs use another group, change `group_add`.
+- Docker can only read **log files**. On journald-only systems, either install `rsyslog` so `/var/log/auth.log` exists, or rely on the fail2ban source (fail2ban reads the journal itself), or use Option B.
+
+### Option B: systemd (no Docker)
+
+Build the binary, either with Go 1.26+:
+
+```bash
+make build
+```
+
+or without installing Go, using Docker only to compile:
+
+```bash
+make binary-via-docker
+```
+
+Install the binary, unit, config and `abusebot` system user (run as root):
+
+```bash
+sudo make install
+```
+
+Then put your key in `/etc/abusebot/abusebot.env`, review `/etc/abusebot/config.yml`, and start the service:
+
+```bash
+sudo systemctl enable --now abusebot
+```
+
+```bash
+journalctl -u abusebot -f
+```
+
+The unit runs as the unprivileged `abusebot` user with a hardened sandbox, 256 MB memory and half a CPU. It can read `/var/log` through the `adm` group and the journal through `systemd-journal`. On journald-only systems set `sources.ssh.mode: journald`.
+
+### Check your setup
+
+`verify` checks the config and that the API key works (uses one lookup):
+
+```bash
+abusebot -config /etc/abusebot/config.yml verify
+```
+
+`check` looks up any address (uses one lookup):
+
+```bash
+abusebot -config /etc/abusebot/config.yml check 203.0.113.7
+```
+
+In Docker, prefix these with `docker compose exec abusebot`, for example `docker compose exec abusebot abusebot verify`.
+
+## Configuration
+
+Everything is in [`config.example.yml`](config.example.yml), with every default shown and commented. The settings people usually change:
+
+| Setting | Why |
+|---|---|
+| `abuseipdb.dry_run` | Start with `true`, switch to `false` when the reports look right. |
+| `ignore` | Your own IPs, office or VPN ranges, and anything that probes SSH for monitoring. |
+| `abuseipdb.redact` | Your domains, and your public IP if the server is behind cloud NAT. They never appear in a public report. |
+| `sources.ssh.path`, `mode` | The log is `/var/log/secure` on RHEL, Fedora and Alma. It is readable only by root there, so use `mode: journald` with the systemd install. |
+| `sources.ssh.threshold`, `window` | How many failures make an address worth reporting. |
+| `sources.honeypot.ports` | Decoy ports. Pick ports **no real service uses**; the bot logs an error and marks the port down on the dashboard if one is taken. Ports below 1024 (such as 23) work, because the unit and image grant `CAP_NET_BIND_SERVICE`. |
+| `web.listen`, `ABUSEBOT_WEB_PASSWORD` | Where the dashboard listens. The bot refuses to start on a non-local address without a password. |
+
+Secrets can stay out of the file: `ABUSEIPDB_API_KEY`, `ABUSEBOT_WEB_PASSWORD` and `ABUSEBOT_WEB_USERNAME` override the config.
+
+### Honeypot and firewall
+
+The honeypot only sees traffic your firewall lets through. With `ufw`, for example:
+
+```bash
+sudo ufw allow 2222/tcp
+```
+
+```bash
+sudo ufw allow 2323/tcp
+```
+
+```bash
+sudo ufw allow 5555/tcp
+```
+
+Internet-wide research scanners (Censys, Shodan and similar) also hit honeypots. Reporting them as port scans is accurate. If you would rather not, add their ranges to `ignore`.
+
+### Reaching the dashboard
+
+Keep `web.listen: 127.0.0.1:8080` and either:
+- use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 you@server`, then open http://127.0.0.1:8080; or
+- put it behind your existing reverse proxy (nginx, Caddy, Traefik) with TLS and set `ABUSEBOT_WEB_PASSWORD`. The bot asks for HTTP basic auth when a password is set.
+
+## How it works
+
+```
+auth.log / journald ─┐
+fail2ban.log ────────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
+honeypot ports ──────┘     │      (threshold within     (settle   (cooldown, daily budget,
+                           │       a window, per IP)    delay)     retries, 429 pauses)
+                           ▼                                         │
+                        SQLite ◄─────────── lookups (/check) ◄───────┘
+                           │
+                           ▼
+                       dashboard
+```
+
+How each part works:
+- **Log reading:** files are followed like `tail -F`. The bot survives rotation and truncation, and remembers its position across restarts, so lines are neither skipped nor read twice.
+- **Bursts:** log sources slow down rather than drop events. The honeypot caps concurrent connections at 64 and drops new ones beyond that, to stay safe under floods.
+- **AbuseIPDB limits:**
+  - A daily-limit `429` pauses sending until AbuseIPDB's reset time, and queued reports are kept.
+  - A "reported in the last 15 minutes" `429` is recorded as *skipped*.
+  - Server errors are retried with backoff, up to 5 times.
+  - A rejected API key pauses sending for an hour and shows a banner on the dashboard.
+- **Lookups:** after a report is sent, the address is looked up once per `enrich_ttl` for the dashboard, within the `max_checks_per_day` budget.
+- **Storage:** raw events are kept for 90 days and reports for 365 (`storage.*`). The database is a single SQLite file in WAL mode.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Source shows **Down**: `permission denied` | The bot's user needs read access to the log. Check with `stat /var/log/auth.log`. Docker: set `group_add` to the file's group ID. systemd: `SupplementaryGroups=` in the unit. |
+| SSH shows **Down**: `no such file` | No `auth.log`, as on journald-only systems. Use `mode: journald` (systemd install) or install `rsyslog`. |
+| Honeypot port **Down**: `address already in use` | Something else uses that port. Pick another in `sources.honeypot.ports`. |
+| Banner: **Reporting paused** | The daily budget or AbuseIPDB quota is used up, or the key was rejected. Queued reports go out automatically afterwards. |
+| Nothing is reported | Check that the source is **Up** on the dashboard and counting events, then `ignore`, the thresholds and `dry_run`. Addresses below the threshold are stored but not reported: look them up on the IP page (`/ip/<address>`). |
+
+## Development
+
+```bash
+make test
+```
+
+```bash
+make build && ./bin/abusebot -config config.example.yml verify
+```
+
+The layout:
+- `cmd/abusebot`: the CLI.
+- `internal/sources`: parsers and the honeypot.
+- `internal/detect`: thresholds.
+- `internal/reporter`: queue, comments and API handling.
+- `internal/abuseipdb`: the API client.
+- `internal/store`: SQLite.
+- `internal/web`: the dashboard, with server-rendered SVG charts, no JavaScript framework, and a strict Content-Security-Policy.
+
+To try changes without an API key, set `dry_run: true`. For local experiments, `testing.allow_private_ips: true` also reports connections from localhost; it is refused unless `dry_run` is on.

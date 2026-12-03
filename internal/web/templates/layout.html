@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{.Title}} · abusebot</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-refresh="{{.Refresh}}">
+<header class="topbar">
+  <a class="brand" href="/"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/><path class="logo-mark" d="m8.5 12 2.5 2.5 4.5-5"/></svg>abusebot</a>
+  <nav aria-label="Main">
+    <a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>Overview</a>
+    <a href="/ips"{{if eq .Nav "ips"}} aria-current="page"{{end}}>Reported IPs</a>
+  </nav>
+  <div class="topbar-meta">
+    {{if .DryRun}}<span class="pill pill-info">Dry run</span>{{end}}
+    {{if not (zero .Reporter.PausedUntil)}}<span class="pill pill-warning">Paused</span>{{end}}
+  </div>
+</header>
+<main id="main">
+{{template "content" .}}
+</main>
+<footer class="foot">
+  abusebot {{.Version}} · up {{.Uptime}} · page built {{ts .Now}} · <a href="/api/stats.json">stats.json</a> · <a href="/api/reports.json">reports.json</a>
+</footer>
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>
+{{define "score"}}{{if .}}<span class="score score-{{scoreLevel .}}" title="AbuseIPDB confidence of abuse">{{deref .}}</span>{{else}}<span class="muted">—</span>{{end}}{{end}}
+{{define "status"}}<span class="badge badge-{{statusLevel .}}">{{.}}</span>{{end}}
+{{define "cats"}}{{range .}}<span class="tag">{{catName .}}</span>{{end}}{{end}}
+{{define "sources"}}{{range .}}<span class="src"><span class="key s{{sourceSlot .}}" aria-hidden="true"></span>{{.}}</span>{{end}}{{end}}
+{{define "country"}}{{if .}}<span class="flag" aria-hidden="true">{{flag .}}</span> <span title="{{country .}}">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{end}}

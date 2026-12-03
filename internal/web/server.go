@@ -1,0 +1,583 @@
+// Package web serves the read-only dashboard and JSON API.
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
+	"github.com/moyaicloud/abusedbip-bot/internal/store"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+// PipelineStats are counters from the event pipeline.
+type PipelineStats struct {
+	Processed uint64 `json:"processed"`
+	Ignored   uint64 `json:"ignored"`
+	Tracked   int    `json:"tracked_windows"`
+}
+
+// Deps is everything the dashboard reads.
+type Deps struct {
+	Cfg       *config.Config
+	Store     *store.Store
+	Health    *event.Health
+	Reporter  func() reporter.Status
+	Pipeline  func() PipelineStats
+	Version   string
+	StartedAt time.Time
+	Logger    *slog.Logger
+	Now       func() time.Time
+}
+
+// Server is the dashboard HTTP handler.
+type Server struct {
+	d     Deps
+	pages map[string]*template.Template
+	mux   *http.ServeMux
+}
+
+// New parses templates and builds the routes.
+func New(d Deps) (*Server, error) {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	s := &Server{d: d, pages: map[string]*template.Template{}, mux: http.NewServeMux()}
+	funcs := s.funcs()
+	for _, page := range []string{"overview", "ips", "ip", "error"} {
+		t, err := template.New("layout.html").Funcs(funcs).
+			ParseFS(templateFS, "templates/layout.html", "templates/"+page+".html")
+		if err != nil {
+			return nil, err
+		}
+		s.pages[page] = t
+	}
+	static, _ := fs.Sub(staticFS, "static")
+	s.mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServerFS(static))))
+	s.mux.HandleFunc("GET /healthz", s.healthz)
+	s.mux.HandleFunc("GET /{$}", s.overview)
+	s.mux.HandleFunc("GET /ips", s.ips)
+	s.mux.HandleFunc("GET /ip/{ip}", s.ip)
+	s.mux.HandleFunc("GET /api/stats.json", s.statsJSON)
+	s.mux.HandleFunc("GET /api/reports.json", s.reportsJSON)
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.fail(w, r, http.StatusNotFound, "Page not found.")
+	})
+	return s, nil
+}
+
+// ServeHTTP applies security headers and authentication.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	if r.URL.Path != "/healthz" && !s.authorized(r) {
+		h.Set("WWW-Authenticate", `Basic realm="abusebot", charset="UTF-8"`)
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) authorized(r *http.Request) bool {
+	want := s.d.Cfg.Web.Password
+	if want == "" {
+		return true
+	}
+	user, pass, ok := r.BasicAuth()
+	if !ok {
+		return false
+	}
+	// Compare digests so the comparison takes the same time for any length.
+	u1, u2 := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(s.d.Cfg.Web.Username))
+	p1, p2 := sha256.Sum256([]byte(pass)), sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(u1[:], u2[:])&subtle.ConstantTimeCompare(p1[:], p2[:]) == 1
+}
+
+func cacheStatic(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		h.ServeHTTP(w, r)
+	})
+}
+
+// ListenAndServe runs the server until ctx is cancelled.
+func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           s,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	s.d.Logger.Info("dashboard listening", "addr", "http://"+addr)
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+}
+
+// ---- page data ----
+
+type layout struct {
+	Title    string
+	Nav      string
+	Refresh  int
+	DryRun   bool
+	Version  string
+	Uptime   string
+	Now      time.Time
+	Reporter reporter.Status
+}
+
+func (s *Server) base(title, nav string) layout {
+	now := s.d.Now()
+	return layout{
+		Title:    title,
+		Nav:      nav,
+		Refresh:  s.d.Cfg.Web.RefreshSeconds,
+		DryRun:   s.d.Cfg.AbuseIPDB.DryRun,
+		Version:  s.d.Version,
+		Uptime:   humanDuration(now.Sub(s.d.StartedAt)),
+		Now:      now,
+		Reporter: s.d.Reporter(),
+	}
+}
+
+type meter struct {
+	Label     string
+	Used      int
+	Limit     int
+	Remaining int
+	Pct       int
+	Level     string // ok | warning | critical
+	Note      string
+}
+
+func newMeter(label string, used, limit int, note string) meter {
+	m := meter{Label: label, Used: used, Limit: limit, Remaining: max(limit-used, 0), Note: note}
+	if limit > 0 {
+		m.Pct = min(100, used*100/limit)
+	}
+	switch {
+	case m.Pct >= 95:
+		m.Level = "critical"
+	case m.Pct >= 80:
+		m.Level = "warning"
+	default:
+		m.Level = "ok"
+	}
+	return m
+}
+
+type topList struct {
+	Title string
+	Rows  []topRow
+	Empty string
+}
+
+type topRow struct {
+	Label string
+	Flag  string
+	Link  string
+	Count int
+	Pct   int
+}
+
+func makeTop(title, empty string, items []store.NamedCount, label func(string) (string, string, string)) topList {
+	t := topList{Title: title, Empty: empty}
+	maxV := 0
+	for _, it := range items {
+		maxV = max(maxV, it.Count)
+	}
+	for _, it := range items {
+		l, flag, link := label(it.Name)
+		t.Rows = append(t.Rows, topRow{Label: l, Flag: flag, Link: link, Count: it.Count, Pct: pctOf(it.Count, maxV)})
+	}
+	return t
+}
+
+func pctOf(v, total int) int {
+	if total <= 0 {
+		return 0
+	}
+	return min(100, max(0, int(float64(v)*100/float64(total)+0.5)))
+}
+
+type overviewPage struct {
+	layout
+	O         *store.Overview
+	Meters    []meter
+	QuotaNote string
+	Sources   []event.Status
+	Pipeline  PipelineStats
+	Daily     []store.DayCount
+	DailySVG  template.HTML
+	Hourly    []store.HourBucket
+	HourlySVG template.HTML
+	Series    []string
+	Tops      []topList
+	Pending   []store.ReportView
+	Recent    []store.ReportView
+	NoAPIKey  bool
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	now := s.d.Now()
+	p := overviewPage{layout: s.base("Overview", "overview"), Series: SeriesOrder,
+		NoAPIKey: s.d.Cfg.AbuseIPDB.APIKey == ""}
+	since := now.Add(-30 * 24 * time.Hour)
+	var err error
+	if p.O, err = s.d.Store.Overview(ctx, now); err == nil {
+		if p.Daily, err = s.d.Store.DailyReports(ctx, now, 30); err == nil {
+			if p.Hourly, err = s.d.Store.HourlyEvents(ctx, now, 24); err == nil {
+				if p.Pending, err = s.d.Store.PendingReports(ctx, 10); err == nil {
+					p.Recent, err = s.d.Store.RecentReports(ctx, 25)
+				}
+			}
+		}
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	p.DailySVG = DailyColumns(p.Daily)
+	p.HourlySVG = HourlyStacked(p.Hourly)
+	p.Sources = s.d.Health.Snapshot()
+	p.Pipeline = s.d.Pipeline()
+
+	quotas, err := s.d.Store.Quotas(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	sentToday, _ := s.d.Store.CountSentSince(ctx, dayStart(now))
+	checksToday, _ := s.d.Store.CountChecksSince(ctx, dayStart(now))
+	cfg := s.d.Cfg.AbuseIPDB
+	p.Meters = append(p.Meters,
+		newMeter("Reports sent today (bot budget)", sentToday, cfg.MaxReportsPerDay, "max_reports_per_day, resets 00:00 UTC"))
+	for _, ep := range []string{abuseipdb.EndpointReport, abuseipdb.EndpointCheck} {
+		if q, ok := quotas[ep]; ok && q.Limit > 0 {
+			note := "as reported by AbuseIPDB " + ago(q.UpdatedAt, now)
+			if !q.ResetAt.IsZero() {
+				note += ", resets " + ago(q.ResetAt, now)
+			}
+			p.Meters = append(p.Meters, newMeter("AbuseIPDB "+ep+" quota", q.Limit-q.Remaining, q.Limit, note))
+		}
+	}
+	if s.d.Reporter().Enrich {
+		p.Meters = append(p.Meters,
+			newMeter("Lookups today (bot budget)", checksToday, cfg.MaxChecksPerDay, "max_checks_per_day, for country/ISP/score"))
+	}
+	if len(quotas) == 0 {
+		p.QuotaNote = "AbuseIPDB quota appears here after the first API call."
+	}
+
+	type spec struct {
+		title, empty string
+		load         func() ([]store.NamedCount, error)
+		label        func(string) (string, string, string)
+	}
+	plain := func(v string) (string, string, string) { return v, "", "" }
+	specs := []spec{
+		{"Countries", "No enriched reports yet.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopInfo(ctx, "country_code", since, 8)
+		}, func(cc string) (string, string, string) { return countryName(cc), flag(cc), "/ips?country=" + cc }},
+		{"Networks (ISP)", "No enriched reports yet.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopInfo(ctx, "isp", since, 8)
+		}, plain},
+		{"Usage type", "No enriched reports yet.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopInfo(ctx, "usage_type", since, 8)
+		}, plain},
+		{"Usernames tried (non-existent)", "No invalid-user attempts recorded.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopUsernames(ctx, since, 8)
+		}, plain},
+		{"Honeypot ports hit", "No honeypot connections yet.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopHoneypotPorts(ctx, since, 8)
+		}, func(port string) (string, string, string) {
+			n, _ := strconv.Atoi(port)
+			return s.portLabel(n), "", ""
+		}},
+		{"fail2ban jails", "No fail2ban bans recorded.", func() ([]store.NamedCount, error) {
+			return s.d.Store.TopJails(ctx, since, 8)
+		}, plain},
+	}
+	for _, sp := range specs {
+		items, err := sp.load()
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		p.Tops = append(p.Tops, makeTop(sp.title, sp.empty, items, sp.label))
+	}
+	s.render(w, r, "overview", p)
+}
+
+type ipsPage struct {
+	layout
+	Rows       []store.IPRow
+	Total      int
+	Filter     store.IPFilter
+	Page       int
+	Pages      int
+	Countries  []string
+	Categories []catOption
+	Statuses   []string
+	Sources    []string
+	Query      string // current filter as a query string, without page
+}
+
+type catOption struct {
+	ID   int
+	Name string
+}
+
+const ipsPerPage = 50
+
+func (s *Server) ips(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.IPFilter{
+		Query:   strings.TrimSpace(q.Get("q")),
+		Source:  oneOf(q.Get("source"), SeriesOrder),
+		Country: strings.ToUpper(strings.TrimSpace(q.Get("country"))),
+		Status:  oneOf(q.Get("status"), allStatuses),
+		Limit:   ipsPerPage,
+	}
+	if len(f.Country) != 2 {
+		f.Country = ""
+	}
+	if len(f.Query) > 45 {
+		f.Query = f.Query[:45]
+	}
+	f.Category, _ = strconv.Atoi(q.Get("category"))
+	if _, ok := abuseipdb.Categories[f.Category]; !ok {
+		f.Category = 0
+	}
+	f.MinScore, _ = strconv.Atoi(q.Get("min_score"))
+	f.MinScore = min(100, max(0, f.MinScore))
+	page, _ := strconv.Atoi(q.Get("page"))
+	page = max(1, page)
+	f.Offset = (page - 1) * ipsPerPage
+
+	rows, total, err := s.d.Store.ListIPs(r.Context(), f)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	countries, err := s.d.Store.Countries(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	p := ipsPage{layout: s.base("Reported IPs", "ips"), Rows: rows, Total: total, Filter: f, Page: page,
+		Pages: max(1, (total+ipsPerPage-1)/ipsPerPage), Countries: countries, Statuses: allStatuses, Sources: SeriesOrder}
+	for id := 1; id <= 23; id++ {
+		p.Categories = append(p.Categories, catOption{id, abuseipdb.CategoryName(id)})
+	}
+	qs := r.URL.Query()
+	qs.Del("page")
+	p.Query = qs.Encode()
+	s.render(w, r, "ips", p)
+}
+
+var allStatuses = []string{store.StatusPending, store.StatusSent, store.StatusDryRun,
+	store.StatusSkipped, store.StatusFailed, store.StatusExpired}
+
+func oneOf(v string, allowed []string) string {
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	return ""
+}
+
+type ipPage struct {
+	layout
+	IP      string
+	Info    *store.IPInfo
+	Reports []store.Report
+	Events  []store.EventRow
+}
+
+func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
+	addr, err := netip.ParseAddr(r.PathValue("ip"))
+	if err != nil {
+		s.fail(w, r, http.StatusBadRequest, "That is not an IP address.")
+		return
+	}
+	ip := addr.Unmap().String()
+	ctx := r.Context()
+	p := ipPage{layout: s.base(ip, "ips"), IP: ip}
+	if p.Info, err = s.d.Store.GetIPInfo(ctx, ip); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if p.Reports, err = s.d.Store.ReportsForIP(ctx, ip); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if p.Events, err = s.d.Store.RecentEventsForIP(ctx, ip, 200); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 {
+		s.fail(w, r, http.StatusNotFound, "abusebot has not seen "+ip+".")
+		return
+	}
+	s.render(w, r, "ip", p)
+}
+
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if _, _, err := s.d.Store.GetKV(ctx, "healthz"); err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (s *Server) statsJSON(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	now := s.d.Now()
+	o, err := s.d.Store.Overview(ctx, now)
+	if err != nil {
+		s.jsonError(w, err)
+		return
+	}
+	quotas, err := s.d.Store.Quotas(ctx)
+	if err != nil {
+		s.jsonError(w, err)
+		return
+	}
+	daily, err := s.d.Store.DailyReports(ctx, now, 30)
+	if err != nil {
+		s.jsonError(w, err)
+		return
+	}
+	hourly, err := s.d.Store.HourlyEvents(ctx, now, 24)
+	if err != nil {
+		s.jsonError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"version":    s.d.Version,
+		"started_at": s.d.StartedAt.UTC(),
+		"now":        now.UTC(),
+		"overview":   o,
+		"quotas":     quotas,
+		"reporter":   s.d.Reporter(),
+		"sources":    s.d.Health.Snapshot(),
+		"pipeline":   s.d.Pipeline(),
+		"daily":      daily,
+		"hourly":     hourly,
+	})
+}
+
+func (s *Server) reportsJSON(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	reports, err := s.d.Store.RecentReports(r.Context(), limit)
+	if err != nil {
+		s.jsonError(w, err)
+		return
+	}
+	if reports == nil {
+		reports = []store.ReportView{}
+	}
+	writeJSON(w, map[string]any{"reports": reports})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func (s *Server) jsonError(w http.ResponseWriter, err error) {
+	s.d.Logger.Error("api", "err", err)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = w.Write([]byte(`{"error":"internal error"}` + "\n"))
+}
+
+type errorPage struct {
+	layout
+	Status  int
+	Message string
+}
+
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	p := errorPage{layout: s.base(http.StatusText(status), ""), Status: status, Message: msg}
+	p.Refresh = 0
+	s.renderStatus(w, "error", p, status)
+}
+
+func (s *Server) serverError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	s.d.Logger.Error("dashboard", "path", r.URL.Path, "err", err)
+	s.fail(w, r, http.StatusInternalServerError, "Something went wrong reading the database. Check the bot's log.")
+}
+
+func (s *Server) render(w http.ResponseWriter, _ *http.Request, page string, data any) {
+	s.renderStatus(w, page, data, http.StatusOK)
+}
+
+// renderStatus executes the template into a buffer first, so a template
+// error never leaves a half-written page behind a 200.
+func (s *Server) renderStatus(w http.ResponseWriter, page string, data any, status int) {
+	var buf bytes.Buffer
+	if err := s.pages[page].Execute(&buf, data); err != nil {
+		s.d.Logger.Error("render", "page", page, "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func dayStart(t time.Time) time.Time {
+	y, m, d := t.UTC().Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}

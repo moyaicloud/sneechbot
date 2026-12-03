@@ -1,0 +1,212 @@
+package reporter
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/detect"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/store"
+)
+
+type fakeAPI struct {
+	mu      sync.Mutex
+	reports []string
+	err     error
+	checks  int
+}
+
+func (f *fakeAPI) Report(_ context.Context, ip string, cats []int, comment string, _ time.Time) (*abuseipdb.ReportResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.reports = append(f.reports, ip+" "+abuseipdb.JoinCategories(cats)+" "+comment)
+	return &abuseipdb.ReportResult{IPAddress: ip, AbuseConfidenceScore: 42}, nil
+}
+
+func (f *fakeAPI) Check(_ context.Context, ip string, _ int) (*abuseipdb.CheckResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks++
+	return &abuseipdb.CheckResult{IPAddress: ip, AbuseConfidenceScore: 99, CountryCode: "NL", ISP: "Example Hosting"}, nil
+}
+
+type clock struct{ t time.Time }
+
+func (c *clock) now() time.Time      { return c.t }
+func (c *clock) add(d time.Duration) { c.t = c.t.Add(d) }
+
+func setup(t *testing.T, dry bool) (*Reporter, *store.Store, *fakeAPI, *clock) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cfg := config.Default().AbuseIPDB
+	cfg.DryRun = dry
+	cfg.APIKey = "k"
+	clk := &clock{t: time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)}
+	api := &fakeAPI{}
+	r := &Reporter{Store: st, API: api, Cfg: &cfg, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clk.now}
+	r.Init()
+	return r, st, api, clk
+}
+
+const attacker = "45.135.232.10"
+
+func trigger(t *testing.T, r *Reporter, st *store.Store, clk *clock, src string, cats ...int) {
+	t.Helper()
+	ctx := context.Background()
+	ip := netip.MustParseAddr(attacker)
+	if err := st.InsertEvent(ctx, event.Event{Time: clk.now(), IP: ip, Source: src, Kind: event.KindInvalidUser, Username: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Trigger(ctx, &detect.Trigger{IP: ip, Source: src, Categories: cats, Time: clk.now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSettleMergeSendAndCooldown(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	ctx := context.Background()
+	trigger(t, r, st, clk, "ssh", 18, 22)
+	clk.add(30 * time.Second)
+	trigger(t, r, st, clk, "honeypot", 14)
+
+	// Not due before the settle delay.
+	if err := r.ProcessDue(ctx); err != nil || len(api.reports) != 0 {
+		t.Fatalf("sent too early: %v %v", err, api.reports)
+	}
+	clk.add(2 * time.Minute)
+	if err := r.ProcessDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.reports) != 1 {
+		t.Fatalf("reports = %v", api.reports)
+	}
+	if want := attacker + " 14,18,22 "; api.reports[0][:len(want)] != want {
+		t.Fatalf("report = %q", api.reports[0])
+	}
+	reps, _ := st.ReportsForIP(ctx, attacker)
+	if reps[0].Status != store.StatusSent || reps[0].APIScore == nil || *reps[0].APIScore != 42 ||
+		len(reps[0].Sources) != 2 || reps[0].EventCount != 2 {
+		t.Fatalf("stored report = %+v", reps[0])
+	}
+
+	// Inside the cooldown a new trigger does nothing.
+	clk.add(time.Hour)
+	trigger(t, r, st, clk, "ssh", 18, 22)
+	o, _ := st.Overview(ctx, clk.now())
+	if o.Pending != 0 {
+		t.Fatalf("queued during cooldown: %+v", o)
+	}
+
+	// Enrichment fills ip_info.
+	if err := r.EnrichOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := st.GetIPInfo(ctx, attacker)
+	if info == nil || info.Score != 99 || info.CountryCode != "NL" {
+		t.Fatalf("info = %+v", info)
+	}
+	if err := r.EnrichOnce(ctx); err != nil || api.checks != 1 {
+		t.Fatalf("re-checked a fresh IP: checks=%d err=%v", api.checks, err)
+	}
+}
+
+func TestDryRun(t *testing.T) {
+	r, st, api, clk := setup(t, true)
+	trigger(t, r, st, clk, "ssh", 18, 22)
+	clk.add(3 * time.Minute)
+	if err := r.ProcessDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.reports) != 0 {
+		t.Fatal("dry run sent a report")
+	}
+	reps, _ := st.ReportsForIP(context.Background(), attacker)
+	if reps[0].Status != store.StatusDryRun || reps[0].Comment == "" {
+		t.Fatalf("dry-run row = %+v", reps[0])
+	}
+}
+
+func TestDuplicateIsSkipped(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	api.err = &abuseipdb.APIError{Status: http.StatusTooManyRequests, Detail: "You can only report the same IP address (`x`) once in 15 minutes."}
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(context.Background())
+	reps, _ := st.ReportsForIP(context.Background(), attacker)
+	if reps[0].Status != store.StatusSkipped {
+		t.Fatalf("status = %s", reps[0].Status)
+	}
+}
+
+func TestDailyLimitPauses(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	reset := clk.now().Add(5 * time.Hour)
+	api.err = &abuseipdb.APIError{Status: http.StatusTooManyRequests, Detail: "Daily rate limit of 1000 requests exceeded", ResetAt: reset}
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(context.Background())
+	s := r.Status()
+	if !s.PausedUntil.Equal(reset) {
+		t.Fatalf("paused until %v, want %v", s.PausedUntil, reset)
+	}
+	reps, _ := st.ReportsForIP(context.Background(), attacker)
+	if reps[0].Status != store.StatusPending || !reps[0].DueAt.Equal(reset) {
+		t.Fatalf("row = %+v", reps[0])
+	}
+	// After the reset it goes out.
+	api.err = nil
+	clk.t = reset.Add(time.Second)
+	_ = r.ProcessDue(context.Background())
+	if len(api.reports) != 1 {
+		t.Fatal("not sent after the limit reset")
+	}
+}
+
+func TestRetryThenFail(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	api.err = &abuseipdb.APIError{Status: 502, Detail: "bad gateway"}
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	for i := 0; i < maxRetries; i++ {
+		_ = r.ProcessDue(context.Background())
+		clk.add(time.Hour)
+	}
+	reps, _ := st.ReportsForIP(context.Background(), attacker)
+	if reps[0].Status != store.StatusFailed || reps[0].Retries != maxRetries-1 {
+		t.Fatalf("row = %+v", reps[0])
+	}
+}
+
+func TestBudget(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	r.Cfg.MaxReportsPerDay = 1
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(context.Background())
+
+	ctx := context.Background()
+	ip2 := netip.MustParseAddr("45.135.232.11")
+	_ = st.InsertEvent(ctx, event.Event{Time: clk.now(), IP: ip2, Source: "ssh", Kind: event.KindScan})
+	_ = r.Trigger(ctx, &detect.Trigger{IP: ip2, Source: "ssh", Categories: []int{14}, Time: clk.now()})
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(ctx)
+	if len(api.reports) != 1 || r.Status().PauseReason == "" {
+		t.Fatalf("budget not enforced: %v %+v", api.reports, r.Status())
+	}
+}

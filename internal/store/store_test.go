@@ -1,0 +1,158 @@
+package store
+
+import (
+	"context"
+	"net/netip"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+)
+
+var now = time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "sub", "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestReopenKeepsSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetKV(context.Background(), "a", "1"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v, ok, err := s.GetKV(context.Background(), "a")
+	if err != nil || !ok || v != "1" {
+		t.Fatalf("kv lost: %q %v %v", v, ok, err)
+	}
+}
+
+func TestPendingMergeAndFinish(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	created, err := s.UpsertPending(ctx, "45.135.232.10", []int{22, 18}, "ssh", now, now.Add(2*time.Minute))
+	if err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	created, err = s.UpsertPending(ctx, "45.135.232.10", []int{14}, "honeypot", now.Add(time.Minute), now.Add(3*time.Minute))
+	if err != nil || created {
+		t.Fatalf("merge: %v %v", created, err)
+	}
+	due, _ := s.DuePending(ctx, now.Add(time.Minute), 10)
+	if len(due) != 0 {
+		t.Fatal("due too early")
+	}
+	due, _ = s.DuePending(ctx, now.Add(2*time.Minute), 10)
+	if len(due) != 1 {
+		t.Fatalf("due = %d", len(due))
+	}
+	r := due[0]
+	if len(r.Categories) != 3 || r.Categories[0] != 14 || len(r.Sources) != 2 {
+		t.Fatalf("merged = %+v", r)
+	}
+	score := 77
+	if err := s.FinishReport(ctx, r.ID, Finish{Status: StatusSent, Comment: "c", Score: &score, EventCount: 3, SentAt: now.Add(2 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	last, _ := s.LastReported(ctx, "45.135.232.10")
+	if !last.Equal(now.Add(2 * time.Minute)) {
+		t.Fatalf("last reported = %v", last)
+	}
+	// A new pending row is allowed once the old one is finished.
+	if created, _ := s.UpsertPending(ctx, "45.135.232.10", []int{18}, "ssh", now.Add(time.Hour), now.Add(time.Hour)); !created {
+		t.Fatal("could not queue again")
+	}
+}
+
+func TestDashboardQueries(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	ips := []string{"45.135.232.10", "45.135.232.11", "2a01:4f8::1"}
+	for i, ip := range ips {
+		for j := 0; j <= i; j++ {
+			_ = s.InsertEvent(ctx, event.Event{Time: now.Add(-time.Duration(j) * time.Hour), IP: netip.MustParseAddr(ip),
+				Source: "ssh", Kind: event.KindInvalidUser, Username: "admin"})
+		}
+		_ = s.InsertEvent(ctx, event.Event{Time: now, IP: netip.MustParseAddr(ip), Source: "honeypot", Kind: event.KindConnect, Port: 2323})
+		_, _ = s.UpsertPending(ctx, ip, []int{18, 22}, "ssh", now, now)
+	}
+	due, _ := s.DuePending(ctx, now, 10)
+	for i, r := range due {
+		st := StatusSent
+		if i == 2 {
+			st = StatusFailed
+		}
+		sent := now.Add(-time.Duration(i) * 24 * time.Hour)
+		_ = s.FinishReport(ctx, r.ID, Finish{Status: st, SentAt: sent})
+	}
+	_ = s.SaveIPInfo(ctx, IPInfo{IP: "45.135.232.10", Score: 100, CountryCode: "NL", ISP: "Hosting A", UsageType: "Data Center/Web Hosting/Transit", CheckedAt: now})
+	_ = s.SaveIPInfo(ctx, IPInfo{IP: "45.135.232.11", Score: 50, CountryCode: "NL", ISP: "Hosting B", CheckedAt: now})
+
+	o, err := s.Overview(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ReportsToday != 1 || o.ReportsTotal != 2 || o.UniqueIPs != 2 || o.Failed24h != 1 || o.Events24h != 9 || o.AvgScore30d != 75 {
+		t.Fatalf("overview = %+v", o)
+	}
+	daily, _ := s.DailyReports(ctx, now, 30)
+	if len(daily) != 30 || daily[29].Count != 1 || daily[28].Count != 1 {
+		t.Fatalf("daily tail = %+v", daily[27:])
+	}
+	hourly, _ := s.HourlyEvents(ctx, now, 24)
+	if hourly[23].BySource["honeypot"] != 3 || hourly[23].BySource["ssh"] != 3 || hourly[22].Total != 2 {
+		t.Fatalf("hourly = %+v %+v", hourly[22], hourly[23])
+	}
+	top, _ := s.TopInfo(ctx, "country_code", now.Add(-30*24*time.Hour), 5)
+	if len(top) != 1 || top[0].Name != "NL" || top[0].Count != 2 {
+		t.Fatalf("top countries = %+v", top)
+	}
+	if bad, _ := s.TopInfo(ctx, "ip; DROP TABLE reports", now, 5); bad != nil {
+		t.Fatal("column allow-list bypassed")
+	}
+	users, _ := s.TopUsernames(ctx, now.Add(-24*time.Hour), 5)
+	if len(users) != 1 || users[0].Count != 6 {
+		t.Fatalf("usernames = %+v", users)
+	}
+	ports, _ := s.TopHoneypotPorts(ctx, now.Add(-time.Hour), 5)
+	if len(ports) != 1 || ports[0].Name != "2323" {
+		t.Fatalf("ports = %+v", ports)
+	}
+
+	rows, total, err := s.ListIPs(ctx, IPFilter{Country: "nl", MinScore: 60})
+	if err != nil || total != 1 || rows[0].IP != "45.135.232.10" || rows[0].Events != 2 {
+		t.Fatalf("list = %+v total=%d err=%v", rows, total, err)
+	}
+	rows, total, _ = s.ListIPs(ctx, IPFilter{Query: "2a01", Category: 22, Source: "ssh"})
+	if total != 1 || rows[0].LastStatus != StatusFailed {
+		t.Fatalf("list v6 = %+v", rows)
+	}
+	if _, total, _ := s.ListIPs(ctx, IPFilter{Query: "%"}); total != 0 {
+		t.Fatal("LIKE wildcard not escaped")
+	}
+	recent, _ := s.RecentReports(ctx, 10)
+	if len(recent) != 3 || recent[0].Score == nil {
+		t.Fatalf("recent = %+v", recent)
+	}
+
+	ev, rep, err := s.Prune(ctx, now.Add(-30*time.Minute), now.Add(time.Hour))
+	if err != nil || ev != 3 || rep != 3 {
+		t.Fatalf("prune ev=%d rep=%d err=%v", ev, rep, err)
+	}
+}

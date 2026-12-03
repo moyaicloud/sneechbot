@@ -1,0 +1,179 @@
+package web
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
+	"github.com/moyaicloud/abusedbip-bot/internal/store"
+)
+
+var now = time.Date(2026, 12, 3, 14, 30, 0, 0, time.UTC)
+
+func newServer(t *testing.T, password string) (*Server, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cfg := config.Default()
+	cfg.AbuseIPDB.DryRun = true
+	cfg.Web.Password = password
+	h := event.NewHealth()
+	h.Set("ssh", true, "following /var/log/auth.log")
+	h.Set("honeypot:2222", false, "listen tcp :2222: bind: address already in use")
+	s, err := New(Deps{
+		Cfg: cfg, Store: st, Health: h,
+		Reporter: func() reporter.Status { return reporter.Status{DryRun: true} },
+		Pipeline: func() PipelineStats { return PipelineStats{Processed: 1234} },
+		Version:  "test", StartedAt: now.Add(-time.Hour),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, st
+}
+
+func seed(t *testing.T, st *store.Store) {
+	ctx := context.Background()
+	ip := netip.MustParseAddr("45.135.232.10")
+	// Attacker-controlled strings must come out escaped.
+	_ = st.InsertEvent(ctx, event.Event{Time: now.Add(-time.Minute), IP: ip, Source: "ssh", Kind: event.KindInvalidUser,
+		Username: `<script>alert(1)</script>`})
+	_ = st.InsertEvent(ctx, event.Event{Time: now.Add(-time.Minute), IP: ip, Source: "honeypot", Kind: event.KindConnect,
+		Port: 2323, Detail: `"><img src=x onerror=alert(1)>`})
+	_, _ = st.UpsertPending(ctx, ip.String(), []int{18, 22}, "ssh", now.Add(-time.Hour), now.Add(-time.Hour))
+	due, _ := st.DuePending(ctx, now, 1)
+	score := 88
+	_ = st.FinishReport(ctx, due[0].ID, store.Finish{Status: store.StatusDryRun, Comment: "SSH brute-force: <b>x</b>",
+		SentAt: now.Add(-30 * time.Minute), Score: &score})
+	_ = st.SaveIPInfo(ctx, store.IPInfo{IP: ip.String(), Score: 88, CountryCode: "NL", ISP: "Example <Hosting>", CheckedAt: now})
+	_, _ = st.UpsertPending(ctx, "45.135.232.11", []int{14}, "honeypot", now, now.Add(time.Minute))
+}
+
+func get(t *testing.T, s *Server, path string, auth ...string) (*http.Response, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	if len(auth) == 2 {
+		req.SetBasicAuth(auth[0], auth[1])
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	return rec.Result(), rec.Body.String()
+}
+
+func TestPagesRenderAndEscape(t *testing.T) {
+	s, st := newServer(t, "")
+	seed(t, st)
+	for _, path := range []string{"/", "/ips", "/ips?country=NL&min_score=50&category=22&source=ssh&status=dry_run&q=45.", "/ip/45.135.232.10", "/ip/::ffff:45.135.232.10"} {
+		res, body := get(t, s, path)
+		if res.StatusCode != 200 {
+			t.Fatalf("%s: status %d\n%s", path, res.StatusCode, body)
+		}
+		if !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
+			t.Fatalf("%s: missing CSP", path)
+		}
+		for _, bad := range []string{"<script>alert", "<img src=x", "<b>x</b>", "Example <Hosting>"} {
+			if strings.Contains(body, bad) {
+				t.Fatalf("%s: unescaped %q in output", path, bad)
+			}
+		}
+		if strings.Contains(body, `style="`) {
+			t.Fatalf("%s: inline style attribute would be blocked by the CSP", path)
+		}
+	}
+	_, body := get(t, s, "/")
+	for _, want := range []string{"Dry run.", "45.135.232.10", "Reports per day", "Events per hour", "Table view",
+		"address already in use", "🇳🇱", "Queue"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("overview missing %q", want)
+		}
+	}
+	_, body = get(t, s, "/ip/45.135.232.10")
+	for _, want := range []string{"Netherlands", "SSH brute-force: &lt;b&gt;x&lt;/b&gt;", "2323/telnet", "invalid user"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ip page missing %q", want)
+		}
+	}
+}
+
+func TestErrors(t *testing.T) {
+	s, _ := newServer(t, "")
+	if res, _ := get(t, s, "/ip/not-an-ip"); res.StatusCode != 400 {
+		t.Fatalf("bad ip: %d", res.StatusCode)
+	}
+	if res, _ := get(t, s, "/ip/45.135.232.99"); res.StatusCode != 404 {
+		t.Fatalf("unknown ip: %d", res.StatusCode)
+	}
+	if res, _ := get(t, s, "/nope"); res.StatusCode != 404 {
+		t.Fatalf("unknown path: %d", res.StatusCode)
+	}
+}
+
+func TestAuth(t *testing.T) {
+	s, _ := newServer(t, "secret")
+	if res, _ := get(t, s, "/"); res.StatusCode != 401 {
+		t.Fatalf("no auth: %d", res.StatusCode)
+	}
+	if res, _ := get(t, s, "/", "admin", "wrong"); res.StatusCode != 401 {
+		t.Fatalf("wrong password: %d", res.StatusCode)
+	}
+	if res, _ := get(t, s, "/", "admin", "secret"); res.StatusCode != 200 {
+		t.Fatalf("right password: %d", res.StatusCode)
+	}
+	if res, _ := get(t, s, "/healthz"); res.StatusCode != 200 {
+		t.Fatalf("healthz must not need auth: %d", res.StatusCode)
+	}
+	if res, _ := get(t, s, "/static/style.css"); res.StatusCode != 401 {
+		t.Fatalf("static without auth: %d", res.StatusCode)
+	}
+}
+
+func TestJSON(t *testing.T) {
+	s, st := newServer(t, "")
+	seed(t, st)
+	res, body := get(t, s, "/api/stats.json")
+	if res.StatusCode != 200 || !strings.Contains(body, `"reports_total": 1`) || !strings.Contains(body, `"processed": 1234`) {
+		t.Fatalf("stats: %d %s", res.StatusCode, body)
+	}
+	res, body = get(t, s, "/api/reports.json?limit=5")
+	if res.StatusCode != 200 || !strings.Contains(body, `"ip": "45.135.232.10"`) {
+		t.Fatalf("reports: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestNiceScale(t *testing.T) {
+	for _, tt := range []struct{ max, top, step int }{
+		{0, 4, 1}, {1, 4, 1}, {3, 4, 1}, {5, 5, 1}, {7, 8, 2}, {9, 10, 2}, {37, 40, 10}, {950, 1000, 200}, {12345, 12500, 2500},
+	} {
+		top, step := niceScale(tt.max)
+		if top != tt.top || step != tt.step || top < tt.max {
+			t.Errorf("niceScale(%d) = %d,%d want %d,%d", tt.max, top, step, tt.top, tt.step)
+		}
+	}
+}
+
+func TestFlagAndComma(t *testing.T) {
+	if flag("nl") != "🇳🇱" || flag("N1") != "" || flag("") != "" {
+		t.Fatal("flag")
+	}
+	if tickLabel(12500, 12500) != "12.5K" || tickLabel(2500, 2500) != "2,500" {
+		t.Fatal("tickLabel")
+	}
+	if comma(1234567) != "1,234,567" || comma(-1000) != "-1,000" || comma(12) != "12" {
+		t.Fatal("comma")
+	}
+}

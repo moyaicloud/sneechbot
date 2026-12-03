@@ -1,0 +1,15 @@
+# Build output
+/bin/
+/abusebot
+
+# Local config and secrets
+/config.yml
+.env
+*.env
+!.env.example
+
+# Data
+*.db
+*.db-shm
+*.db-wal
+/data/

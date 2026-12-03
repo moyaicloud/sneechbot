@@ -1,0 +1,120 @@
+# abusebot configuration. Copy to /etc/abusebot/config.yml (systemd) or
+# ./config.yml next to docker-compose.yml, then edit.
+#
+# Secrets do not need to live here; the environment wins:
+#   ABUSEIPDB_API_KEY       your AbuseIPDB v2 key (https://www.abuseipdb.com/account/api)
+#   ABUSEBOT_WEB_PASSWORD   dashboard password (required if the dashboard is not on 127.0.0.1)
+#
+# Every setting below shows its default. Delete what you do not change.
+
+log_level: info            # debug | info | warn | error
+
+abuseipdb:
+  # Start with a dry run: everything is detected and recorded, and the
+  # dashboard shows the exact comment of each report, but nothing is sent.
+  dry_run: true
+  # api_key: ""            # prefer ABUSEIPDB_API_KEY
+
+  report_cooldown: 24h     # report the same IP at most once per cooldown (min 15m)
+  settle_delay: 2m         # wait before sending, so related events land in one report
+  pending_max_age: 24h     # drop a queued report that could not be sent in time
+  max_reports_per_day: 950 # stay under the free tier's 1,000 reports/day
+
+  enrich: true             # look reported IPs up (country, ISP, score) for the dashboard
+  enrich_ttl: 24h          # re-check an IP at most once per TTL
+  max_checks_per_day: 950  # stay under the free tier's 1,000 checks/day
+  check_max_age_days: 90
+
+  comment_suffix: "Automated report by abusebot."
+  # Strings that must never appear in a public report (replaced with
+  # [redacted]). The machine's hostname and interface addresses are added
+  # automatically. On cloud VMs behind NAT (AWS, GCP, Azure) the public IP is
+  # not on an interface: add it here.
+  redact: []
+  #  - my-server.example.com
+  #  - 203.0.113.10
+
+# Addresses and networks that are never reported. Private, loopback,
+# link-local, CGNAT and documentation ranges are always ignored.
+# Add your own IPs, your office/VPN, and any uptime monitor that probes SSH.
+ignore: []
+#  - 198.51.100.0/24
+#  - 2001:db8:1234::/48
+
+sources:
+  ssh:
+    enabled: true
+    mode: file               # file (auth.log) | journald (systemd install only)
+    path: /var/log/auth.log  # RHEL/Fedora: /var/log/secure
+    journalctl: journalctl
+    from_start: false        # true = also read what is already in the file on first start
+    threshold: 5             # failed logins ...
+    window: 10m              # ... within this window trigger a report
+    categories: [18, 22]     # Brute-Force, SSH
+    scan_threshold: 3        # handshake-less connections (scanners) in the window
+    scan_categories: [14, 22] # Port Scan, SSH
+    include_usernames: invalid_only # list non-existent usernames in reports | none
+
+  fail2ban:
+    enabled: true
+    path: /var/log/fail2ban.log
+    from_start: false
+    # Categories per jail. Wildcards work; the longest match wins. These
+    # are merged with the built-in map (sshd, recidive, nginx-*, postfix*, ...).
+    jails:
+      sshd: [18, 22]
+    default_categories: [15] # Hacking
+    ignore_jails: []
+
+  honeypot:
+    enabled: true
+    listen: ""               # bind address; "" = all interfaces
+    # Categories should only claim what a bare connection proves: a port
+    # scan, plus the protocol (22 SSH) or device class (23 IoT) it targets.
+    # Pick ports no real service uses. Ports below 1024 (23, 3389 ...) need
+    # CAP_NET_BIND_SERVICE, which the provided systemd unit and Docker image grant.
+    ports:
+      - port: 2222
+        name: ssh
+        banner: "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n"
+        categories: [14, 22]     # Port Scan, SSH
+      - port: 2323
+        name: telnet
+        banner: "\r\nlogin: "
+        prompts: ["Password: "]
+        categories: [14, 23]     # Port Scan, IoT Targeted
+      - port: 5555
+        name: adb
+        categories: [14, 23]
+      # - port: 23
+      #   name: telnet
+      #   banner: "\r\nlogin: "
+      #   prompts: ["Password: "]
+      #   categories: [14, 23]
+      # - port: 6379
+      #   name: redis
+      #   categories: [14, 15]
+    threshold: 1             # connections before a report
+    window: 1h
+    max_conns: 64            # concurrent honeypot connections (extra ones are recorded and closed)
+    read_timeout: 5s         # how long to listen for a payload
+    max_payload: 512         # bytes of payload kept
+
+web:
+  enabled: true
+  # Keep it on localhost and put a reverse proxy (with TLS) in front, or set
+  # a password before listening on a public address.
+  listen: 127.0.0.1:8080
+  username: admin
+  # password: ""           # prefer ABUSEBOT_WEB_PASSWORD
+  refresh_seconds: 30      # dashboard auto-refresh; 0 = off
+
+storage:
+  path: /var/lib/abusebot/abusebot.db
+  retention_days: 90         # raw events
+  report_retention_days: 365 # sent reports
+
+testing:
+  # Report private and loopback addresses too. Only for trying the bot out
+  # locally; it is refused unless dry_run is on.
+  allow_private_ips: false

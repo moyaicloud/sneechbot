@@ -1,0 +1,53 @@
+{{define "content"}}
+<h1 class="page-title">Reported IPs <span class="sub">{{comma .Total}} matching</span></h1>
+
+<form class="filters" method="get" action="/ips" role="search">
+  <label>IP starts with<input type="search" name="q" value="{{.Filter.Query}}" placeholder="e.g. 45.135." autocomplete="off" maxlength="45"></label>
+  <label>Source
+    <select name="source"><option value="">Any</option>{{range .Sources}}<option value="{{.}}"{{if eq . $.Filter.Source}} selected{{end}}>{{.}}</option>{{end}}</select>
+  </label>
+  <label>Category
+    <select name="category"><option value="">Any</option>{{range .Categories}}<option value="{{.ID}}"{{if eq .ID $.Filter.Category}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+  </label>
+  <label>Country
+    <select name="country"><option value="">Any</option>{{range .Countries}}<option value="{{.}}"{{if eq . $.Filter.Country}} selected{{end}}>{{flag .}} {{country .}}</option>{{end}}</select>
+  </label>
+  <label>Min. score<input type="number" name="min_score" min="0" max="100" step="5" value="{{if .Filter.MinScore}}{{.Filter.MinScore}}{{end}}" placeholder="0"></label>
+  <label>Status
+    <select name="status"><option value="">Any</option>{{range .Statuses}}<option value="{{.}}"{{if eq . $.Filter.Status}} selected{{end}}>{{.}}</option>{{end}}</select>
+  </label>
+  <div class="filter-actions"><button type="submit">Apply</button><a href="/ips">Reset</a></div>
+</form>
+
+<section class="card">
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">IP</th><th scope="col">Country</th><th scope="col">Network</th><th scope="col">Usage</th><th scope="col" class="num">Score</th><th scope="col" class="num">Reports</th><th scope="col" class="num">Events</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Last</th><th scope="col">Status</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+      <tr>
+        <td><a class="mono" href="/ip/{{.IP}}">{{.IP}}</a></td>
+        <td>{{template "country" .CountryCode}}</td>
+        <td class="ellipsis" title="{{.ISP}}">{{if .ISP}}{{.ISP}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="ellipsis" title="{{.UsageType}}">{{if .UsageType}}{{.UsageType}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="num">{{template "score" .Score}}</td>
+        <td class="num">{{comma .Reports}}</td>
+        <td class="num">{{comma .Events}}</td>
+        <td>{{template "cats" .Categories}}</td>
+        <td>{{template "sources" .Sources}}</td>
+        <td title="{{ts .LastAt}}">{{ago .LastAt}}</td>
+        <td>{{template "status" .LastStatus}}</td>
+      </tr>
+    {{else}}
+      <tr><td colspan="11" class="empty">No reported IPs match these filters.</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{if gt .Pages 1}}
+  <nav class="pager" aria-label="Pages">
+    {{if gt .Page 1}}<a href="/ips?{{.Query}}&amp;page={{sub .Page 1}}">← Newer</a>{{else}}<span></span>{{end}}
+    <span class="muted">Page {{.Page}} of {{.Pages}}</span>
+    {{if lt .Page .Pages}}<a href="/ips?{{.Query}}&amp;page={{add .Page 1}}">Older →</a>{{else}}<span></span>{{end}}
+  </nav>
+  {{end}}
+</section>
+{{end}}

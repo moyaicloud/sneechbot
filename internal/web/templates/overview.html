@@ -1,0 +1,158 @@
+{{define "content"}}
+{{if .DryRun}}
+<div class="banner banner-info" role="status">
+  <strong>Dry run.</strong> Detections are recorded and each report below shows the exact comment that would be sent, but nothing goes to AbuseIPDB.
+  Set <code>abuseipdb.dry_run: false</code> once they look right.{{if .NoAPIKey}} Add an API key to also see country, network and abuse score.{{end}}
+</div>
+{{end}}
+{{if not (zero .Reporter.PausedUntil)}}
+<div class="banner banner-warning" role="alert">
+  <strong class="status status-warning">Reporting paused</strong> until {{ts .Reporter.PausedUntil}} ({{ago .Reporter.PausedUntil}}): {{.Reporter.PauseReason}}. Queued reports are kept and sent afterwards.
+</div>
+{{end}}
+
+<section class="tiles" aria-label="Key numbers">
+  <div class="tile tile-hero">
+    <div class="tile-label">Reports today</div>
+    <div class="tile-value hero">{{comma .O.ReportsToday}}</div>
+    <div class="tile-sub">{{comma .O.Reports7d}} in the last 7 days{{if .DryRun}} · dry run, not sent{{end}}</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">All-time reports</div>
+    <div class="tile-value">{{comma .O.ReportsTotal}}</div>
+    <div class="tile-sub">{{comma .O.UniqueIPs}} unique IPs</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">Queued</div>
+    <div class="tile-value">{{comma .O.Pending}}</div>
+    <div class="tile-sub">{{comma .O.Failed24h}} failed · {{comma .O.Skipped24h}} skipped in 24h</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">Events in 24h</div>
+    <div class="tile-value">{{comma .O.Events24h}}</div>
+    <div class="tile-sub">from {{comma .O.IPsSeen24h}} IPs</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">Avg. abuse score, 30d</div>
+    <div class="tile-value">{{if .O.EnrichedIPs30d}}{{printf "%.0f" .O.AvgScore30d}}{{else}}—{{end}}</div>
+    <div class="tile-sub">{{if .O.EnrichedIPs30d}}across {{comma .O.EnrichedIPs30d}} looked-up IPs{{else}}no lookups yet{{end}}</div>
+  </div>
+</section>
+
+<div class="grid-2">
+  <figure class="card chart-card">
+    <figcaption><h2>Reports per day</h2><p class="sub">Last 30 days, UTC</p></figcaption>
+    {{.DailySVG}}
+    <details class="tableview" id="tv-daily"><summary>Table view</summary>
+      <table class="data compact"><thead><tr><th scope="col">Day</th><th scope="col" class="num">Reports</th></tr></thead>
+      <tbody>{{range .Daily}}<tr><td>{{.Day.Format "Mon Jan 2"}}</td><td class="num">{{comma .Count}}</td></tr>{{end}}</tbody></table>
+    </details>
+  </figure>
+  <figure class="card chart-card">
+    <figcaption><h2>Events per hour</h2><p class="sub">Last 24 hours by source, UTC</p></figcaption>
+    <ul class="legend" aria-label="Legend">{{range $i, $s := .Series}}<li><span class="swatch s{{add $i 1}}" aria-hidden="true"></span>{{$s}}</li>{{end}}</ul>
+    {{.HourlySVG}}
+    <details class="tableview" id="tv-hourly"><summary>Table view</summary>
+      <table class="data compact"><thead><tr><th scope="col">Hour (UTC)</th>{{range .Series}}<th scope="col" class="num">{{.}}</th>{{end}}<th scope="col" class="num">Total</th></tr></thead>
+      <tbody>{{range .Hourly}}<tr><td>{{.Hour.Format "Jan 2 15:04"}}</td><td class="num">{{index .BySource "ssh"}}</td><td class="num">{{index .BySource "fail2ban"}}</td><td class="num">{{index .BySource "honeypot"}}</td><td class="num">{{.Total}}</td></tr>{{end}}</tbody></table>
+    </details>
+  </figure>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <h2>Budget and quota</h2>
+    {{range .Meters}}
+    <div class="meter-row">
+      <div class="meter-head"><span>{{.Label}}</span><span class="meter-num"><strong>{{comma .Used}}</strong> of {{comma .Limit}} used</span></div>
+      <div class="meter level-{{.Level}}" role="meter" aria-label="{{.Label}}" aria-valuemin="0" aria-valuemax="{{.Limit}}" aria-valuenow="{{.Used}}"><div class="meter-fill w-{{.Pct}}"></div></div>
+      <div class="meter-note">{{if eq .Level "critical"}}<span class="status status-critical">Nearly used up</span> · {{else if eq .Level "warning"}}<span class="status status-warning">Running low</span> · {{end}}{{comma .Remaining}} left · {{.Note}}</div>
+    </div>
+    {{end}}
+    {{with .QuotaNote}}<p class="muted small">{{.}}</p>{{end}}
+  </section>
+  <section class="card">
+    <h2>Sources</h2>
+    <table class="data compact">
+      <thead><tr><th scope="col">Source</th><th scope="col">Status</th><th scope="col" class="num">Events since start</th><th scope="col">Last event</th></tr></thead>
+      <tbody>
+      {{range .Sources}}
+        <tr>
+          <td>{{.Name}}</td>
+          <td>{{if .OK}}<span class="status status-good">OK</span>{{else}}<span class="status status-critical">Down</span>{{end}}<div class="muted small wrap">{{.Message}}</div></td>
+          <td class="num">{{comma .Events}}{{if .Dropped}}<div class="muted small">{{comma .Dropped}} dropped</div>{{end}}</td>
+          <td title="{{ts .LastEvent}}">{{ago .LastEvent}}</td>
+        </tr>
+      {{else}}
+        <tr><td colspan="4" class="muted">No sources are enabled.</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    <p class="muted small">Since start: {{comma .Pipeline.Processed}} events processed · {{comma .Pipeline.Ignored}} ignored (private or allow-listed addresses) · {{comma .Pipeline.Tracked}} counters in memory</p>
+  </section>
+</div>
+
+<h2 class="section-title">Top lists <span class="sub">last 30 days</span></h2>
+<section class="tops">
+{{range .Tops}}
+  <div class="card top">
+    <h3>{{.Title}}</h3>
+    {{if .Rows}}
+    <ol class="ranked">
+      {{range .Rows}}
+      <li>
+        <div class="ranked-head"><span class="ranked-label">{{with .Flag}}<span class="flag" aria-hidden="true">{{.}}</span> {{end}}{{if .Link}}<a href="{{.Link}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</span><span class="ranked-num">{{comma .Count}}</span></div>
+        <div class="ranked-bar" aria-hidden="true"><div class="ranked-fill w-{{.Pct}}"></div></div>
+      </li>
+      {{end}}
+    </ol>
+    {{else}}<p class="muted">{{.Empty}}</p>{{end}}
+  </div>
+{{end}}
+</section>
+
+{{if .Pending}}
+<section class="card">
+  <h2>Queue <span class="sub">reports wait a moment so related events end up in the same report</span></h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">IP</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Queued</th><th scope="col">Sends</th><th scope="col">Last error</th></tr></thead>
+    <tbody>
+    {{range .Pending}}
+      <tr>
+        <td><a class="mono" href="/ip/{{.IP}}">{{.IP}}</a></td>
+        <td>{{template "cats" .Categories}}</td>
+        <td>{{template "sources" .Sources}}</td>
+        <td title="{{ts .CreatedAt}}">{{ago .CreatedAt}}</td>
+        <td title="{{ts .DueAt}}">{{ago .DueAt}}</td>
+        <td class="muted small wrap">{{.Error}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}
+
+<section class="card">
+  <h2>Recent reports <a class="more" href="/ips">All reported IPs →</a></h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">When</th><th scope="col">IP</th><th scope="col">Country</th><th scope="col">Network</th><th scope="col" class="num">Score</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Links</span></th></tr></thead>
+    <tbody>
+    {{range .Recent}}
+      <tr>
+        <td title="{{ts .When}}">{{ago .When}}</td>
+        <td><a class="mono" href="/ip/{{.IP}}">{{.IP}}</a></td>
+        <td>{{template "country" .CountryCode}}</td>
+        <td class="ellipsis" title="{{.ISP}}">{{if .ISP}}{{.ISP}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td class="num">{{template "score" .Score}}</td>
+        <td>{{template "cats" .Categories}}</td>
+        <td>{{template "sources" .Sources}}</td>
+        <td>{{template "status" .Status}}</td>
+        <td><a href="https://www.abuseipdb.com/check/{{.IP}}" target="_blank" rel="noopener noreferrer">AbuseIPDB ↗</a></td>
+      </tr>
+    {{else}}
+      <tr><td colspan="9" class="empty">No reports yet. Reports appear here once an address crosses a threshold and its short settle delay has passed.</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}

@@ -1,0 +1,256 @@
+package sources
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+)
+
+func sshCfg() *config.SSH {
+	c := config.Default().Sources.SSH
+	return &c
+}
+
+func TestParseSSHLine(t *testing.T) {
+	cfg := sshCfg()
+	tests := []struct {
+		name string
+		line string
+		ok   bool
+		ip   string
+		kind string
+		user string
+	}{
+		{"classic invalid user", "Dec  3 14:02:11 web1 sshd[812]: Invalid user admin from 45.135.232.10 port 51234",
+			true, "45.135.232.10", event.KindInvalidUser, "admin"},
+		{"rfc3339 prefix + sshd-session", "2026-12-03T14:02:11.123456+00:00 web1 sshd-session[9001]: Invalid user oracle from 2001:4860:4860::8888 port 40022",
+			true, "2001:4860:4860::8888", event.KindInvalidUser, "oracle"},
+		{"failed password valid user", "Dec  3 14:02:12 web1 sshd[812]: Failed password for root from 45.135.232.10 port 51234 ssh2",
+			true, "45.135.232.10", event.KindAuthFail, ""},
+		{"failed password invalid user is a duplicate", "Dec  3 14:02:12 web1 sshd[812]: Failed password for invalid user admin from 45.135.232.10 port 51234 ssh2",
+			false, "", "", ""},
+		{"authenticating user closed", "Dec  3 14:02:13 web1 sshd[812]: Connection closed by authenticating user root 45.135.232.10 port 51234 [preauth]",
+			true, "45.135.232.10", event.KindAuthFail, ""},
+		{"disconnected invalid user is a duplicate", "Dec  3 14:02:13 web1 sshd[812]: Disconnected from invalid user admin 45.135.232.10 port 51234 [preauth]",
+			false, "", "", ""},
+		{"max auth attempts", "Dec  3 14:02:14 web1 sshd[812]: error: maximum authentication attempts exceeded for root from 45.135.232.10 port 51234 ssh2 [preauth]",
+			true, "45.135.232.10", event.KindAuthFail, ""},
+		{"scanner no ident", "Dec  3 14:02:15 web1 sshd[813]: Did not receive identification string from 80.94.95.11 port 61000",
+			true, "80.94.95.11", event.KindScan, ""},
+		{"scanner banner", "Dec  3 14:02:15 web1 sshd[813]: banner exchange: Connection from 80.94.95.11 port 61000: invalid format",
+			true, "80.94.95.11", event.KindScan, ""},
+		{"scanner kex", "Dec  3 14:02:15 web1 sshd[813]: Unable to negotiate with 80.94.95.11 port 61000: no matching key exchange method found.",
+			true, "80.94.95.11", event.KindScan, ""},
+		{"ipv4-mapped", "Dec  3 14:02:15 web1 sshd[813]: Did not receive identification string from ::ffff:80.94.95.11 port 61000",
+			true, "80.94.95.11", event.KindScan, ""},
+		{"accepted login ignored", "Dec  3 14:02:16 web1 sshd[814]: Accepted publickey for deploy from 198.51.100.4 port 50000 ssh2",
+			false, "", "", ""},
+		{"other process ignored", "Dec  3 14:02:16 web1 CRON[1]: Invalid user admin from 45.135.232.10 port 1",
+			false, "", "", ""},
+		{"empty username", "Dec  3 14:02:11 web1 sshd[812]: Invalid user  from 45.135.232.10 port 51234",
+			true, "45.135.232.10", event.KindInvalidUser, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev, ok := ParseSSHLine(tt.line, cfg)
+			if ok != tt.ok {
+				t.Fatalf("ok = %v, want %v (%+v)", ok, tt.ok, ev)
+			}
+			if !ok {
+				return
+			}
+			if ev.IP.String() != tt.ip || ev.Kind != tt.kind || ev.Username != tt.user {
+				t.Fatalf("got ip=%s kind=%s user=%q, want ip=%s kind=%s user=%q", ev.IP, ev.Kind, ev.Username, tt.ip, tt.kind, tt.user)
+			}
+			if ev.Source != event.SourceSSH || len(ev.Categories) == 0 {
+				t.Fatalf("bad source/categories: %+v", ev)
+			}
+		})
+	}
+}
+
+// An attacker chooses the username; it must never decide which IP is blamed.
+func TestParseSSHUsernameInjection(t *testing.T) {
+	cfg := sshCfg()
+	lines := []string{
+		"Dec  3 14:02:11 web1 sshd[812]: Invalid user x from 9.9.9.9 port 1 from 45.135.232.10 port 51234",
+		"Dec  3 14:02:11 web1 sshd[812]: error: maximum authentication attempts exceeded for invalid user x from 9.9.9.9 port 1 from 45.135.232.10 port 51234 ssh2 [preauth]",
+	}
+	for _, l := range lines {
+		ev, ok := ParseSSHLine(l, cfg)
+		if !ok {
+			t.Fatalf("not parsed: %s", l)
+		}
+		if ev.IP.String() != "45.135.232.10" {
+			t.Fatalf("blamed %s for %q", ev.IP, l)
+		}
+	}
+}
+
+func TestParseSSHUsernamesNone(t *testing.T) {
+	cfg := sshCfg()
+	cfg.IncludeUsernames = "none"
+	ev, ok := ParseSSHLine("Dec  3 14:02:11 web1 sshd[812]: Invalid user admin from 45.135.232.10 port 51234", cfg)
+	if !ok || ev.Username != "" {
+		t.Fatalf("username kept with include_usernames=none: %+v", ev)
+	}
+}
+
+func TestParseSSHJournaldMessage(t *testing.T) {
+	ev, ok := ParseSSHMessage("Invalid user test from 45.135.232.10 port 3333", sshCfg())
+	if !ok || ev.Username != "test" {
+		t.Fatalf("journald message not parsed: %+v %v", ev, ok)
+	}
+}
+
+func TestParseFail2ban(t *testing.T) {
+	cfg := config.Default().Sources.Fail2ban
+	cfg.IgnoreJails = []string{"test-*"}
+	tests := []struct {
+		line string
+		ok   bool
+		jail string
+		cats []int
+	}{
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [sshd] Ban 45.135.232.10", true, "sshd", []int{18, 22}},
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [nginx-limit-req] Ban 45.135.232.10", true, "nginx-limit-req", []int{21}},
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [nginx-http-auth] Ban 45.135.232.10", true, "nginx-http-auth", []int{18, 21}},
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [custom] Ban 2a01:4f8::1", true, "custom", []int{15}},
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [sshd] Restore Ban 45.135.232.10", false, "", nil},
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [sshd] Unban 45.135.232.10", false, "", nil},
+		{"2026-12-03 14:06:23,123 fail2ban.filter         [812]: INFO    [sshd] Found 45.135.232.10 - 2026-12-03 14:06:22", false, "", nil},
+		{"2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [test-jail] Ban 45.135.232.10", false, "", nil},
+	}
+	for _, tt := range tests {
+		ev, ok := ParseFail2banLine(tt.line, &cfg)
+		if ok != tt.ok {
+			t.Fatalf("%q: ok = %v", tt.line, ok)
+		}
+		if !ok {
+			continue
+		}
+		if ev.Detail != tt.jail || !equalInts(ev.Categories, tt.cats) {
+			t.Fatalf("%q: jail=%q cats=%v, want %q %v", tt.line, ev.Detail, ev.Categories, tt.jail, tt.cats)
+		}
+	}
+}
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestSanitizeText(t *testing.T) {
+	got := SanitizeText("root\r\nxc3511\x00\xff\\", 100)
+	want := `root\r\nxc3511\x00\xff\\`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := SanitizeText(strings.Repeat("a", 50), 10); got != "aaaaaaaaaa…" {
+		t.Fatalf("truncation: %q", got)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func TestHoneypot(t *testing.T) {
+	port := freePort(t)
+	cfg := config.Default().Sources.Honeypot
+	cfg.Listen = "127.0.0.1"
+	cfg.ReadTimeout = config.Duration(300 * time.Millisecond)
+	cfg.Ports = []config.HoneypotPort{{Port: port, Name: "telnet", Banner: "login: ", Prompts: []string{"Password: "}, Categories: []int{14, 23}}}
+	out := make(chan event.Event, 4)
+	h := &Honeypot{Cfg: &cfg, Out: out, Health: event.NewHealth(),
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = h.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	var conn net.Conn
+	var err error
+	for i := 0; i < 50; i++ {
+		if conn, err = net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	n, _ := conn.Read(buf)
+	if string(buf[:n]) != "login: " {
+		t.Fatalf("banner = %q", buf[:n])
+	}
+	_, _ = conn.Write([]byte("root\r\n"))
+	n, _ = conn.Read(buf)
+	if string(buf[:n]) != "Password: " {
+		t.Fatalf("prompt = %q", buf[:n])
+	}
+	_, _ = conn.Write([]byte("xc3511\r\n"))
+
+	select {
+	case ev := <-out:
+		if ev.Port != port || ev.Kind != event.KindConnect || ev.IP.String() != "127.0.0.1" {
+			t.Fatalf("bad event %+v", ev)
+		}
+		if ev.Detail != `root\r\nxc3511\r\n` {
+			t.Fatalf("payload = %q", ev.Detail)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no honeypot event")
+	}
+	conn.Close()
+	st := h.Health.Snapshot()
+	if len(st) == 0 {
+		t.Fatal("no health recorded")
+	}
+}
+
+func TestHoneypotPortInUse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	cfg := config.Default().Sources.Honeypot
+	cfg.Listen = "127.0.0.1"
+	cfg.Ports = []config.HoneypotPort{{Port: port, Categories: []int{14}}}
+	health := event.NewHealth()
+	h := &Honeypot{Cfg: &cfg, Out: make(chan event.Event, 1), Health: health,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+	_ = h.Run(ctx)
+	for _, s := range health.Snapshot() {
+		if s.Name == PortHealthName(port) && !s.OK {
+			return
+		}
+	}
+	t.Fatalf("busy port not reported as unhealthy: %+v", health.Snapshot())
+}

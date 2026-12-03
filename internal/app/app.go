@@ -1,0 +1,312 @@
+// Package app wires sources, detector, reporter, store and dashboard together.
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+	"github.com/moyaicloud/abusedbip-bot/internal/detect"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+	"github.com/moyaicloud/abusedbip-bot/internal/reporter"
+	"github.com/moyaicloud/abusedbip-bot/internal/sources"
+	"github.com/moyaicloud/abusedbip-bot/internal/store"
+	"github.com/moyaicloud/abusedbip-bot/internal/web"
+)
+
+// App is a running bot.
+type App struct {
+	Cfg      *config.Config
+	Log      *slog.Logger
+	Store    *store.Store
+	Health   *event.Health
+	Detector *detect.Detector
+	Reporter *reporter.Reporter
+	Events   chan event.Event
+	Version  string
+	Started  time.Time
+	Now      func() time.Time
+
+	processed atomic.Uint64
+	ignored   atomic.Uint64
+	tracked   atomic.Int64
+}
+
+// New opens the database and builds every component.
+func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
+	st, err := store.Open(cfg.Storage.Path)
+	if err != nil {
+		return nil, err
+	}
+	a := &App{
+		Cfg:     cfg,
+		Log:     log,
+		Store:   st,
+		Health:  event.NewHealth(),
+		Events:  make(chan event.Event, 4096),
+		Version: version,
+		Started: time.Now(),
+		Now:     time.Now,
+	}
+
+	src := cfg.Sources
+	a.Detector = detect.New(map[string]detect.Rule{
+		event.RuleSSHAuth:  {Threshold: src.SSH.Threshold, Window: src.SSH.Window.D()},
+		event.RuleSSHScan:  {Threshold: src.SSH.ScanThreshold, Window: src.SSH.Window.D()},
+		event.RuleFail2ban: {Threshold: 1, Window: time.Hour},
+		event.RuleHoneypot: {Threshold: src.Honeypot.Threshold, Window: src.Honeypot.Window.D()},
+	}, cfg.IgnorePrefixes, cfg.Testing.AllowPrivateIPs)
+
+	var api reporter.API
+	if cfg.AbuseIPDB.APIKey != "" {
+		c := abuseipdb.New(cfg.AbuseIPDB.APIKey, cfg.AbuseIPDB.BaseURL)
+		c.OnQuota = func(endpoint string, q abuseipdb.Quota) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := st.SaveQuota(ctx, endpoint, q, time.Now()); err != nil {
+				log.Warn("save quota", "err", err)
+			}
+		}
+		api = c
+	}
+
+	redact := append([]string{}, cfg.AbuseIPDB.Redact...)
+	if h, err := os.Hostname(); err == nil && h != "" && h != "localhost" {
+		redact = append(redact, h)
+	}
+	redact = append(redact, OwnAddrs()...)
+	a.Reporter = &reporter.Reporter{
+		Store:  st,
+		API:    api,
+		Cfg:    &cfg.AbuseIPDB,
+		Logger: log.With("component", "reporter"),
+		Now:    func() time.Time { return a.Now() },
+		Comment: reporter.CommentOptions{
+			Redact:    redact,
+			Suffix:    cfg.AbuseIPDB.CommentSuffix,
+			PortLabel: func(p int) string { return sources.PortLabel(p, cfg.Sources.Honeypot.Ports) },
+		},
+	}
+	a.Reporter.Init()
+	return a, nil
+}
+
+// OwnAddrs lists this machine's interface addresses (not loopback or
+// link-local), so a honeypot payload that echoes them, such as an HTTP Host
+// header, cannot publish them. Behind cloud NAT the public address is not on
+// an interface; users add it to abuseipdb.redact.
+func OwnAddrs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil {
+			continue
+		}
+		if ip := p.Addr().Unmap(); ip.IsGlobalUnicast() {
+			out = append(out, ip.String())
+		}
+	}
+	return out
+}
+
+// Close releases the database.
+func (a *App) Close() error { return a.Store.Close() }
+
+// Run starts everything and blocks until ctx is cancelled.
+func (a *App) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	start := func(name string, f func(context.Context) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := f(ctx); err != nil && ctx.Err() == nil {
+				a.Log.Error("component stopped", "component", name, "err", err)
+			}
+		}()
+	}
+
+	now := func() time.Time { return a.Now() }
+	src := a.Cfg.Sources
+	if src.SSH.Enabled {
+		a.Health.Set(event.SourceSSH, false, "starting")
+		s := &sources.SSH{Cfg: &src.SSH, Out: a.Events, Health: a.Health, Offsets: a.Store,
+			Logger: a.Log.With("source", "ssh"), Now: now}
+		start("ssh", s.Run)
+	}
+	if src.Fail2ban.Enabled {
+		a.Health.Set(event.SourceFail2ban, false, "starting")
+		f := &sources.Fail2ban{Cfg: &src.Fail2ban, Out: a.Events, Health: a.Health, Offsets: a.Store,
+			Logger: a.Log.With("source", "fail2ban"), Now: now}
+		start("fail2ban", f.Run)
+	}
+	if src.Honeypot.Enabled {
+		a.Health.Set(event.SourceHoneypot, true, "")
+		h := &sources.Honeypot{Cfg: &src.Honeypot, Out: a.Events, Health: a.Health,
+			Logger: a.Log.With("source", "honeypot"), Now: now}
+		start("honeypot", h.Run)
+	}
+
+	start("pipeline", a.pipeline)
+	start("reporter", func(ctx context.Context) error { a.Reporter.Run(ctx); return nil })
+	start("enrichment", func(ctx context.Context) error { a.Reporter.RunEnrichment(ctx); return nil })
+	start("maintenance", a.maintenance)
+
+	var webErr error
+	if a.Cfg.Web.Enabled {
+		srv, err := web.New(web.Deps{
+			Cfg:       a.Cfg,
+			Store:     a.Store,
+			Health:    a.Health,
+			Reporter:  a.Reporter.Status,
+			Pipeline:  a.PipelineStats,
+			Version:   a.Version,
+			StartedAt: a.Started,
+			Logger:    a.Log.With("component", "web"),
+			Now:       now,
+		})
+		if err != nil {
+			cancel()
+			wg.Wait()
+			return err
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := srv.ListenAndServe(ctx, a.Cfg.Web.Listen); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				a.Log.Error("dashboard stopped", "err", err)
+				webErr = err
+				cancel()
+			}
+		}()
+	}
+
+	a.logStartup()
+	<-ctx.Done()
+	a.Log.Info("shutting down")
+	wg.Wait()
+	return webErr
+}
+
+func (a *App) logStartup() {
+	c := a.Cfg
+	mode := "live"
+	if c.AbuseIPDB.DryRun {
+		mode = "dry run (nothing is sent to AbuseIPDB)"
+	}
+	a.Log.Info("abusebot started", "version", a.Version, "mode", mode,
+		"ssh", c.Sources.SSH.Enabled, "fail2ban", c.Sources.Fail2ban.Enabled,
+		"honeypot_ports", len(c.Sources.Honeypot.Ports)*boolInt(c.Sources.Honeypot.Enabled),
+		"db", c.Storage.Path)
+	if c.Testing.AllowPrivateIPs {
+		a.Log.Warn("testing.allow_private_ips is on: private and reserved addresses are reported (dry run only)")
+	}
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// PipelineStats reports counters for the dashboard.
+func (a *App) PipelineStats() web.PipelineStats {
+	return web.PipelineStats{
+		Processed: a.processed.Load(),
+		Ignored:   a.ignored.Load(),
+		Tracked:   int(a.tracked.Load()),
+	}
+}
+
+// pipeline is the single goroutine that stores events and feeds the
+// detector. It takes whatever is queued (up to a batch) and stores it in one
+// transaction, which keeps up with large bursts such as a catch-up after a
+// restart.
+func (a *App) pipeline(ctx context.Context) error {
+	batch := make([]event.Event, 0, 256)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case ev := <-a.Events:
+			batch = append(batch[:0], ev)
+		}
+	drain:
+		for len(batch) < cap(batch) {
+			select {
+			case ev := <-a.Events:
+				batch = append(batch, ev)
+			default:
+				break drain
+			}
+		}
+		a.HandleBatch(ctx, batch)
+	}
+}
+
+// Handle processes one event synchronously.
+func (a *App) Handle(ctx context.Context, ev event.Event) { a.HandleBatch(ctx, []event.Event{ev}) }
+
+// HandleBatch filters, stores and counts a batch of events.
+func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
+	keep := evs[:0:0]
+	for _, ev := range evs {
+		if a.Detector.IsIgnored(ev.IP) {
+			a.ignored.Add(1)
+			continue
+		}
+		keep = append(keep, ev)
+	}
+	if len(keep) == 0 {
+		return
+	}
+	a.processed.Add(uint64(len(keep)))
+	if err := a.Store.InsertEvents(ctx, keep); err != nil && ctx.Err() == nil {
+		a.Log.Error("store events", "count", len(keep), "err", err)
+	}
+	for _, ev := range keep {
+		if t := a.Detector.Observe(ev); t != nil {
+			if err := a.Reporter.Trigger(ctx, t); err != nil && ctx.Err() == nil {
+				a.Log.Error("queue report", "ip", t.IP, "err", err)
+			}
+		}
+	}
+	a.tracked.Store(int64(a.Detector.Tracked()))
+}
+
+func (a *App) maintenance(ctx context.Context) error {
+	t := time.NewTimer(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		now := a.Now()
+		ev, rep, err := a.Store.Prune(ctx,
+			now.AddDate(0, 0, -a.Cfg.Storage.RetentionDays),
+			now.AddDate(0, 0, -a.Cfg.Storage.ReportRetentionDays))
+		if err != nil {
+			a.Log.Error("prune", "err", err)
+		} else if ev+rep > 0 {
+			a.Log.Info("pruned old data", "events", ev, "reports", rep)
+		}
+		t.Reset(6 * time.Hour)
+	}
+}

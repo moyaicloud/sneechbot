@@ -1,0 +1,456 @@
+// Package config loads and validates the abusebot YAML configuration.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Duration is a time.Duration that unmarshals from strings like "10m".
+type Duration time.Duration
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	var s string
+	if err := n.Decode(&s); err != nil {
+		return err
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("line %d: invalid duration %q: %w", n.Line, s, err)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// MarshalYAML implements yaml.Marshaler.
+func (d Duration) MarshalYAML() (any, error) { return time.Duration(d).String(), nil }
+
+// D returns the value as a time.Duration.
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// Config is the full configuration file.
+type Config struct {
+	LogLevel  string    `yaml:"log_level"`
+	AbuseIPDB AbuseIPDB `yaml:"abuseipdb"`
+	Ignore    []string  `yaml:"ignore"`
+	Sources   Sources   `yaml:"sources"`
+	Web       Web       `yaml:"web"`
+	Storage   Storage   `yaml:"storage"`
+	Testing   Testing   `yaml:"testing"`
+
+	// IgnorePrefixes is Ignore parsed during Validate.
+	IgnorePrefixes []netip.Prefix `yaml:"-"`
+}
+
+// AbuseIPDB holds API and reporting settings.
+type AbuseIPDB struct {
+	APIKey           string   `yaml:"api_key"`
+	BaseURL          string   `yaml:"base_url"`
+	DryRun           bool     `yaml:"dry_run"`
+	ReportCooldown   Duration `yaml:"report_cooldown"`
+	SettleDelay      Duration `yaml:"settle_delay"`
+	PendingMaxAge    Duration `yaml:"pending_max_age"`
+	MaxReportsPerDay int      `yaml:"max_reports_per_day"`
+	Enrich           bool     `yaml:"enrich"`
+	EnrichTTL        Duration `yaml:"enrich_ttl"`
+	MaxChecksPerDay  int      `yaml:"max_checks_per_day"`
+	CheckMaxAgeDays  int      `yaml:"check_max_age_days"`
+	CommentSuffix    string   `yaml:"comment_suffix"`
+	Redact           []string `yaml:"redact"`
+}
+
+// Sources groups all detection sources.
+type Sources struct {
+	SSH      SSH      `yaml:"ssh"`
+	Fail2ban Fail2ban `yaml:"fail2ban"`
+	Honeypot Honeypot `yaml:"honeypot"`
+}
+
+// SSH configures the sshd log source.
+type SSH struct {
+	Enabled          bool     `yaml:"enabled"`
+	Mode             string   `yaml:"mode"` // file | journald
+	Path             string   `yaml:"path"`
+	Journalctl       string   `yaml:"journalctl"`
+	FromStart        bool     `yaml:"from_start"`
+	Threshold        int      `yaml:"threshold"`
+	Window           Duration `yaml:"window"`
+	Categories       []int    `yaml:"categories"`
+	ScanThreshold    int      `yaml:"scan_threshold"`
+	ScanCategories   []int    `yaml:"scan_categories"`
+	IncludeUsernames string   `yaml:"include_usernames"` // invalid_only | none
+}
+
+// Fail2ban configures the fail2ban log source.
+type Fail2ban struct {
+	Enabled           bool             `yaml:"enabled"`
+	Path              string           `yaml:"path"`
+	FromStart         bool             `yaml:"from_start"`
+	Jails             map[string][]int `yaml:"jails"`
+	DefaultCategories []int            `yaml:"default_categories"`
+	IgnoreJails       []string         `yaml:"ignore_jails"`
+}
+
+// Honeypot configures the decoy TCP listeners.
+type Honeypot struct {
+	Enabled     bool           `yaml:"enabled"`
+	Listen      string         `yaml:"listen"` // bind address, "" = all interfaces
+	Ports       []HoneypotPort `yaml:"ports"`
+	Threshold   int            `yaml:"threshold"`
+	Window      Duration       `yaml:"window"`
+	MaxConns    int            `yaml:"max_conns"`
+	ReadTimeout Duration       `yaml:"read_timeout"`
+	MaxPayload  int            `yaml:"max_payload"`
+}
+
+// HoneypotPort is one decoy port.
+type HoneypotPort struct {
+	Port       int      `yaml:"port"`
+	Name       string   `yaml:"name"`
+	Banner     string   `yaml:"banner"`
+	Prompts    []string `yaml:"prompts"`
+	Categories []int    `yaml:"categories"`
+}
+
+// Web configures the dashboard.
+type Web struct {
+	Enabled        bool   `yaml:"enabled"`
+	Listen         string `yaml:"listen"`
+	Username       string `yaml:"username"`
+	Password       string `yaml:"password"`
+	RefreshSeconds int    `yaml:"refresh_seconds"`
+}
+
+// Storage configures the SQLite database.
+type Storage struct {
+	Path                string `yaml:"path"`
+	RetentionDays       int    `yaml:"retention_days"`
+	ReportRetentionDays int    `yaml:"report_retention_days"`
+}
+
+// Testing holds options that only make sense while trying the bot out.
+type Testing struct {
+	// AllowPrivateIPs stops the detector from ignoring private, loopback and
+	// reserved addresses. Only allowed together with dry_run.
+	AllowPrivateIPs bool `yaml:"allow_private_ips"`
+}
+
+// Default returns a configuration with every default filled in.
+func Default() *Config {
+	return &Config{
+		LogLevel: "info",
+		AbuseIPDB: AbuseIPDB{
+			BaseURL:          "https://api.abuseipdb.com/api/v2/",
+			ReportCooldown:   Duration(24 * time.Hour),
+			SettleDelay:      Duration(2 * time.Minute),
+			PendingMaxAge:    Duration(24 * time.Hour),
+			MaxReportsPerDay: 950,
+			Enrich:           true,
+			EnrichTTL:        Duration(24 * time.Hour),
+			MaxChecksPerDay:  950,
+			CheckMaxAgeDays:  90,
+			CommentSuffix:    "Automated report by abusebot.",
+		},
+		Sources: Sources{
+			SSH: SSH{
+				Enabled:          true,
+				Mode:             "file",
+				Path:             "/var/log/auth.log",
+				Journalctl:       "journalctl",
+				Threshold:        5,
+				Window:           Duration(10 * time.Minute),
+				Categories:       []int{18, 22},
+				ScanThreshold:    3,
+				ScanCategories:   []int{14, 22},
+				IncludeUsernames: "invalid_only",
+			},
+			Fail2ban: Fail2ban{
+				Enabled: true,
+				Path:    "/var/log/fail2ban.log",
+				Jails: map[string][]int{
+					"sshd":            {18, 22},
+					"ssh":             {18, 22},
+					"sshd-ddos":       {4, 22},
+					"recidive":        {15, 18},
+					"nginx-http-auth": {18, 21},
+					"nginx-botsearch": {19, 21},
+					"nginx-*":         {21},
+					"apache-*":        {21},
+					"postfix*":        {11, 18},
+					"dovecot":         {18},
+					"vsftpd":          {5, 18},
+					"proftpd":         {5, 18},
+					"pure-ftpd":       {5, 18},
+				},
+				DefaultCategories: []int{15},
+			},
+			Honeypot: Honeypot{
+				Enabled: true,
+				Ports: []HoneypotPort{
+					{Port: 2222, Name: "ssh", Banner: "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n", Categories: []int{14, 22}},
+					{Port: 2323, Name: "telnet", Banner: "\r\nlogin: ", Prompts: []string{"Password: "}, Categories: []int{14, 23}},
+					{Port: 5555, Name: "adb", Categories: []int{14, 23}},
+				},
+				Threshold:   1,
+				Window:      Duration(time.Hour),
+				MaxConns:    64,
+				ReadTimeout: Duration(5 * time.Second),
+				MaxPayload:  512,
+			},
+		},
+		Web: Web{
+			Enabled:        true,
+			Listen:         "127.0.0.1:8080",
+			Username:       "admin",
+			RefreshSeconds: 30,
+		},
+		Storage: Storage{
+			Path:                "/var/lib/abusebot/abusebot.db",
+			RetentionDays:       90,
+			ReportRetentionDays: 365,
+		},
+	}
+}
+
+// Load reads path, applies environment
+// overrides and validates the result.
+func Load(path string) (*Config, error) {
+	c := Default()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	c.ApplyEnv()
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// ApplyEnv overrides secrets from the environment so they need not live in
+// the config file.
+func (c *Config) ApplyEnv() {
+	if v := os.Getenv("ABUSEIPDB_API_KEY"); v != "" {
+		c.AbuseIPDB.APIKey = v
+	}
+	if v := os.Getenv("ABUSEBOT_WEB_PASSWORD"); v != "" {
+		c.Web.Password = v
+	}
+	if v := os.Getenv("ABUSEBOT_WEB_USERNAME"); v != "" {
+		c.Web.Username = v
+	}
+	if v := os.Getenv("ABUSEBOT_DRY_RUN"); v == "1" || strings.EqualFold(v, "true") {
+		c.AbuseIPDB.DryRun = true
+	}
+}
+
+// Validate checks the configuration and fills derived fields.
+func (c *Config) Validate() error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		add("log_level must be debug, info, warn or error")
+	}
+
+	a := &c.AbuseIPDB
+	if !a.DryRun && a.APIKey == "" {
+		add("abuseipdb: no API key; set ABUSEIPDB_API_KEY (or abuseipdb.api_key), or enable abuseipdb.dry_run")
+	}
+	if a.ReportCooldown.D() < 15*time.Minute {
+		add("abuseipdb.report_cooldown must be at least 15m (AbuseIPDB rejects repeat reports within 15 minutes)")
+	}
+	if a.SettleDelay.D() < 0 || a.SettleDelay.D() > time.Hour {
+		add("abuseipdb.settle_delay must be between 0s and 1h")
+	}
+	if a.PendingMaxAge.D() < time.Minute {
+		add("abuseipdb.pending_max_age must be at least 1m")
+	}
+	if a.MaxReportsPerDay < 1 {
+		add("abuseipdb.max_reports_per_day must be at least 1")
+	}
+	if a.MaxChecksPerDay < 0 {
+		add("abuseipdb.max_checks_per_day must not be negative")
+	}
+	if a.CheckMaxAgeDays < 1 || a.CheckMaxAgeDays > 365 {
+		add("abuseipdb.check_max_age_days must be between 1 and 365")
+	}
+	if !strings.HasSuffix(a.BaseURL, "/") {
+		a.BaseURL += "/"
+	}
+
+	c.IgnorePrefixes = c.IgnorePrefixes[:0]
+	for _, s := range c.Ignore {
+		p, err := ParsePrefix(s)
+		if err != nil {
+			add("ignore: %v", err)
+			continue
+		}
+		c.IgnorePrefixes = append(c.IgnorePrefixes, p)
+	}
+
+	s := &c.Sources.SSH
+	if s.Enabled {
+		switch s.Mode {
+		case "file":
+			if s.Path == "" {
+				add("sources.ssh.path is required in file mode")
+			}
+		case "journald":
+			if s.Journalctl == "" {
+				add("sources.ssh.journalctl is required in journald mode")
+			}
+		default:
+			add("sources.ssh.mode must be file or journald")
+		}
+		if s.Threshold < 1 || s.ScanThreshold < 1 {
+			add("sources.ssh.threshold and scan_threshold must be at least 1")
+		}
+		if s.Window.D() < time.Second {
+			add("sources.ssh.window must be at least 1s")
+		}
+		switch s.IncludeUsernames {
+		case "invalid_only", "none":
+		default:
+			add("sources.ssh.include_usernames must be invalid_only or none")
+		}
+		checkCats(add, "sources.ssh.categories", s.Categories)
+		checkCats(add, "sources.ssh.scan_categories", s.ScanCategories)
+	}
+
+	f := &c.Sources.Fail2ban
+	if f.Enabled {
+		if f.Path == "" {
+			add("sources.fail2ban.path is required")
+		}
+		for jail, cats := range f.Jails {
+			checkCats(add, "sources.fail2ban.jails."+jail, cats)
+		}
+		checkCats(add, "sources.fail2ban.default_categories", f.DefaultCategories)
+	}
+
+	h := &c.Sources.Honeypot
+	if h.Enabled {
+		if len(h.Ports) == 0 {
+			add("sources.honeypot.ports is empty")
+		}
+		seen := map[int]bool{}
+		for i := range h.Ports {
+			p := &h.Ports[i]
+			if p.Port < 1 || p.Port > 65535 {
+				add("sources.honeypot.ports[%d]: port %d out of range", i, p.Port)
+			}
+			if seen[p.Port] {
+				add("sources.honeypot.ports: port %d listed twice", p.Port)
+			}
+			seen[p.Port] = true
+			if len(p.Categories) == 0 {
+				p.Categories = []int{14}
+			}
+			checkCats(add, fmt.Sprintf("sources.honeypot.ports[%d].categories", i), p.Categories)
+		}
+		if h.Threshold < 1 {
+			add("sources.honeypot.threshold must be at least 1")
+		}
+		if h.MaxConns < 1 {
+			add("sources.honeypot.max_conns must be at least 1")
+		}
+		if h.ReadTimeout.D() < 100*time.Millisecond {
+			add("sources.honeypot.read_timeout must be at least 100ms")
+		}
+		if h.MaxPayload < 0 || h.MaxPayload > 64*1024 {
+			add("sources.honeypot.max_payload must be between 0 and 65536")
+		}
+		if h.Window.D() < time.Second {
+			add("sources.honeypot.window must be at least 1s")
+		}
+	}
+
+	w := &c.Web
+	if w.Enabled {
+		if _, _, err := net.SplitHostPort(w.Listen); err != nil {
+			add("web.listen: %v", err)
+		} else if !IsLoopbackListen(w.Listen) && w.Password == "" {
+			add("web.listen %q is reachable from the network; set ABUSEBOT_WEB_PASSWORD (or web.password), or listen on 127.0.0.1", w.Listen)
+		}
+		if w.Password != "" && w.Username == "" {
+			add("web.username is required when a password is set")
+		}
+		if w.RefreshSeconds < 0 {
+			add("web.refresh_seconds must not be negative")
+		}
+	}
+
+	if c.Storage.Path == "" {
+		add("storage.path is required")
+	}
+	if c.Storage.RetentionDays < 1 || c.Storage.ReportRetentionDays < 1 {
+		add("storage.retention_days and report_retention_days must be at least 1")
+	}
+
+	if c.Testing.AllowPrivateIPs && !a.DryRun {
+		add("testing.allow_private_ips requires abuseipdb.dry_run: true")
+	}
+
+	return errors.Join(errs...)
+}
+
+func checkCats(add func(string, ...any), field string, cats []int) {
+	if len(cats) == 0 {
+		add("%s: at least one category is required", field)
+	}
+	for _, id := range cats {
+		if id < 1 || id > 23 {
+			add("%s: unknown AbuseIPDB category %d (valid: 1-23)", field, id)
+		}
+	}
+}
+
+// ParsePrefix accepts an address ("203.0.113.7") or a CIDR ("203.0.113.0/24").
+func ParsePrefix(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		return p.Masked(), nil
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	ip = ip.Unmap()
+	return netip.PrefixFrom(ip, ip.BitLen()), nil
+}
+
+// IsLoopbackListen reports whether a listen address only accepts local
+// connections.
+func IsLoopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}

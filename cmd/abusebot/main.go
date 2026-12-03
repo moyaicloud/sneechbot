@@ -1,0 +1,214 @@
+// Command abusebot detects abusive IP addresses (SSH brute force, fail2ban
+// bans, honeypot hits), reports them to AbuseIPDB and serves a dashboard.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/app"
+	"github.com/moyaicloud/abusedbip-bot/internal/config"
+)
+
+var version = "dev"
+
+const usage = `abusebot - automatic AbuseIPDB reporter with a web dashboard
+
+Usage:
+  abusebot [-config FILE] [command]
+
+Commands:
+  run           start the bot (default)
+  verify        check the config and that the API key works (uses 1 lookup)
+  check IP      look an address up on AbuseIPDB (uses 1 lookup)
+  healthcheck   exit 0 if the dashboard answers /healthz (for Docker)
+  version       print the version
+
+Flags:
+`
+
+func main() {
+	fs := flag.NewFlagSet("abusebot", flag.ExitOnError)
+	defCfg := os.Getenv("ABUSEBOT_CONFIG")
+	if defCfg == "" {
+		defCfg = "/etc/abusebot/config.yml"
+	}
+	cfgPath := fs.String("config", defCfg, "path to the config file (env ABUSEBOT_CONFIG)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	_ = fs.Parse(os.Args[1:])
+
+	cmd := "run"
+	if fs.NArg() > 0 {
+		cmd = fs.Arg(0)
+	}
+	var err error
+	switch cmd {
+	case "run":
+		err = run(*cfgPath)
+	case "verify":
+		err = verify(*cfgPath)
+	case "check":
+		if fs.NArg() != 2 {
+			err = errors.New("usage: abusebot check IP")
+			break
+		}
+		err = check(*cfgPath, fs.Arg(1))
+	case "healthcheck":
+		err = healthcheck(*cfgPath)
+	case "version":
+		fmt.Println("abusebot", version)
+	case "help", "-h", "--help":
+		fs.Usage()
+	default:
+		err = fmt.Errorf("unknown command %q (try: abusebot help)", cmd)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "abusebot:", err)
+		os.Exit(1)
+	}
+}
+
+func newLogger(level string, w io.Writer) *slog.Logger {
+	var l slog.Level
+	_ = l.UnmarshalText([]byte(level))
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: l}))
+}
+
+func run(cfgPath string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	log := newLogger(cfg.LogLevel, os.Stderr)
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	a, err := app.New(cfg, log, version)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	return a.Run(ctx)
+}
+
+// loadForAPI loads the config but only insists on what API commands need.
+func loadForAPI(cfgPath string) (*config.Config, *abuseipdb.Client, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.AbuseIPDB.APIKey == "" {
+		return cfg, nil, errors.New("no API key: set ABUSEIPDB_API_KEY or abuseipdb.api_key")
+	}
+	return cfg, abuseipdb.New(cfg.AbuseIPDB.APIKey, cfg.AbuseIPDB.BaseURL), nil
+}
+
+func verify(cfgPath string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	fmt.Println("config: OK")
+	if cfg.AbuseIPDB.DryRun {
+		fmt.Println("mode:   dry run (reports are recorded, not sent)")
+	} else {
+		fmt.Println("mode:   live")
+	}
+	if cfg.AbuseIPDB.APIKey == "" {
+		fmt.Println("api:    no key configured; skipping the API test")
+		return nil
+	}
+	c := abuseipdb.New(cfg.AbuseIPDB.APIKey, cfg.AbuseIPDB.BaseURL)
+	var quota abuseipdb.Quota
+	c.OnQuota = func(_ string, q abuseipdb.Quota) { quota = q }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := c.Check(ctx, "127.0.0.1", 1); err != nil {
+		return fmt.Errorf("api: %w", err)
+	}
+	fmt.Println("api:    key accepted")
+	if quota.Limit > 0 {
+		fmt.Printf("quota:  %d of %d lookups left today\n", quota.Remaining, quota.Limit)
+	}
+	return nil
+}
+
+func check(cfgPath, ip string) error {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return fmt.Errorf("%q is not an IP address", ip)
+	}
+	cfg, c, err := loadForAPI(cfgPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r, err := c.Check(ctx, addr.String(), cfg.AbuseIPDB.CheckMaxAgeDays)
+	if err != nil {
+		return err
+	}
+	tor := "no"
+	if r.IsTor {
+		tor = "yes"
+	}
+	rows := [][2]string{
+		{"IP", r.IPAddress},
+		{"Abuse score", fmt.Sprintf("%d%%", r.AbuseConfidenceScore)},
+		{"Reports", fmt.Sprintf("%d from %d users (last %d days)", r.TotalReports, r.NumDistinctUsers, cfg.AbuseIPDB.CheckMaxAgeDays)},
+		{"Last reported", r.LastReportedAt},
+		{"Country", r.CountryCode},
+		{"ISP", r.ISP},
+		{"Usage type", r.UsageType},
+		{"Domain", r.Domain},
+		{"Hostnames", strings.Join(r.Hostnames, ", ")},
+		{"Tor", tor},
+	}
+	for _, row := range rows {
+		fmt.Printf("%-14s %s\n", row[0]+":", row[1])
+	}
+	return nil
+}
+
+func healthcheck(cfgPath string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if !cfg.Web.Enabled {
+		return nil
+	}
+	addr := cfg.Web.Listen
+	if strings.HasPrefix(addr, ":") || strings.HasPrefix(addr, "0.0.0.0:") {
+		addr = "127.0.0.1:" + addr[strings.LastIndex(addr, ":")+1:]
+	} else if strings.HasPrefix(addr, "[::]:") {
+		addr = "[::1]:" + addr[strings.LastIndex(addr, ":")+1:]
+	}
+	cl := &http.Client{Timeout: 3 * time.Second}
+	resp, err := cl.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthz returned %s", resp.Status)
+	}
+	return nil
+}

@@ -1,0 +1,219 @@
+package web
+
+import (
+	"fmt"
+	"html/template"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/sources"
+)
+
+func (s *Server) funcs() template.FuncMap {
+	return template.FuncMap{
+		"flag":          flag,
+		"country":       countryName,
+		"catName":       abuseipdb.CategoryName,
+		"comma":         commaAny,
+		"portLabel":     s.portLabel,
+		"ago":           func(t time.Time) string { return ago(t, s.d.Now()) },
+		"ts":            fmtTime,
+		"short":         shortTime,
+		"iso":           func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+		"zero":          func(t time.Time) bool { return t.IsZero() },
+		"scoreLevel":    scoreLevel,
+		"scoreLevelInt": func(v int) string { return scoreLevel(&v) },
+		"deref1":        func(p *bool) bool { return p != nil && *p },
+		"list":          func(v ...string) []string { return v },
+		"deref":         func(p *int) int { return deref(p) },
+		"join":          strings.Join,
+		"add":           func(a, b int) int { return a + b },
+		"sub":           func(a, b int) int { return a - b },
+		"pct":           pctOf,
+		"statusLevel":   statusLevel,
+		"kindLabel":     kindLabel,
+		"sourceSlot":    sourceSlot,
+		"dict":          dict,
+	}
+}
+
+func deref(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// flag returns the emoji flag for a two-letter country code.
+func flag(cc string) string {
+	if len(cc) != 2 {
+		return ""
+	}
+	cc = strings.ToUpper(cc)
+	if cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' {
+		return ""
+	}
+	return string([]rune{0x1F1E6 + rune(cc[0]-'A'), 0x1F1E6 + rune(cc[1]-'A')})
+}
+
+func countryName(cc string) string {
+	if n, ok := countryNames[strings.ToUpper(cc)]; ok {
+		return n
+	}
+	return cc
+}
+
+// commaAny formats any integer type with thousands separators.
+func commaAny(v any) string {
+	switch n := v.(type) {
+	case int:
+		return comma(n)
+	case int64:
+		return comma(int(n))
+	case uint64:
+		return comma(int(n))
+	case uint32:
+		return comma(int(n))
+	case int32:
+		return comma(int(n))
+	}
+	return fmt.Sprint(v)
+}
+
+func comma(n int) string {
+	s := strconv.Itoa(n)
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
+}
+
+func fmtTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func shortTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.UTC().Format("Jan 2 15:04")
+}
+
+// ago renders a relative time: "3m ago", "in 2h".
+func ago(t, now time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	d := now.Sub(t)
+	if d < 0 {
+		return "in " + humanDuration(-d)
+	}
+	if d < 10*time.Second {
+		return "just now"
+	}
+	return humanDuration(d) + " ago"
+}
+
+func humanDuration(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	default:
+		return fmt.Sprintf("%dd %dh", int(d.Hours())/24, int(d.Hours())%24)
+	}
+}
+
+// scoreLevel buckets an AbuseIPDB confidence score; the number is always
+// printed next to the color, so the color never carries meaning alone.
+func scoreLevel(p *int) string {
+	if p == nil {
+		return "none"
+	}
+	switch v := *p; {
+	case v >= 75:
+		return "critical"
+	case v >= 25:
+		return "warning"
+	default:
+		return "low"
+	}
+}
+
+func statusLevel(status string) string {
+	switch status {
+	case "sent":
+		return "good"
+	case "dry_run", "pending":
+		return "info"
+	case "skipped":
+		return "muted"
+	default:
+		return "critical"
+	}
+}
+
+func kindLabel(kind string) string {
+	switch kind {
+	case "auth_fail":
+		return "failed login"
+	case "invalid_user":
+		return "invalid user"
+	case "scan":
+		return "scan"
+	case "ban":
+		return "fail2ban ban"
+	case "connect":
+		return "honeypot hit"
+	}
+	return kind
+}
+
+// sourceSlot is the fixed categorical slot of a source (1-based).
+func sourceSlot(src string) int {
+	for i, s := range SeriesOrder {
+		if s == src {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (s *Server) portLabel(port int) string {
+	return sources.PortLabel(port, s.d.Cfg.Sources.Honeypot.Ports)
+}
+
+// dict builds a map for passing several values to a sub-template.
+func dict(kv ...any) (map[string]any, error) {
+	if len(kv)%2 != 0 {
+		return nil, fmt.Errorf("dict needs key/value pairs")
+	}
+	m := make(map[string]any, len(kv)/2)
+	for i := 0; i < len(kv); i += 2 {
+		k, ok := kv[i].(string)
+		if !ok {
+			return nil, fmt.Errorf("dict key %v is not a string", kv[i])
+		}
+		m[k] = kv[i+1]
+	}
+	return m, nil
+}

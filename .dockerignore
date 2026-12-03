@@ -1,0 +1,8 @@
+.git
+bin
+data
+*.db
+*.db-*
+.env
+*.env
+config.yml

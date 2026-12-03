@@ -1,0 +1,164 @@
+// Package detect decides when activity from an address is worth reporting.
+package detect
+
+import (
+	"net/netip"
+	"time"
+
+	"github.com/moyaicloud/abusedbip-bot/internal/abuseipdb"
+	"github.com/moyaicloud/abusedbip-bot/internal/event"
+)
+
+// Rule is a counting rule: Threshold events within Window trigger a report.
+type Rule struct {
+	Threshold int
+	Window    time.Duration
+}
+
+// Trigger asks the reporter to report an address.
+type Trigger struct {
+	IP         netip.Addr
+	Source     string
+	Rule       string
+	Categories []int
+	Count      int
+	Time       time.Time
+}
+
+type key struct {
+	ip   netip.Addr
+	rule string
+}
+
+type window struct {
+	start time.Time
+	last  time.Time
+	count int
+	cats  []int
+	fired bool
+}
+
+// Detector counts events per address and rule. It is not safe for concurrent
+// use; the pipeline feeds it from a single goroutine.
+type Detector struct {
+	rules        map[string]Rule
+	ignore       []netip.Prefix
+	allowPrivate bool
+	maxTracked   int
+	state        map[key]*window
+	lastSweep    time.Time
+	Ignored      uint64 // events from ignored addresses
+	Untracked    uint64 // events not counted because the table was full
+}
+
+// New returns a detector. ignore lists addresses never to report;
+// allowPrivate disables the built-in private/reserved filter (testing only).
+func New(rules map[string]Rule, ignore []netip.Prefix, allowPrivate bool) *Detector {
+	return &Detector{
+		rules:        rules,
+		ignore:       ignore,
+		allowPrivate: allowPrivate,
+		maxTracked:   50000,
+		state:        map[key]*window{},
+	}
+}
+
+// reserved holds ranges AbuseIPDB will not accept or that cannot be the
+// source of real Internet abuse, beyond what netip classifies itself.
+var reserved = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved + broadcast
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
+}
+
+// IsReportable reports whether ip is a public unicast address.
+func IsReportable(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() ||
+		ip.IsLinkLocalMulticast() || !ip.IsGlobalUnicast() {
+		return false
+	}
+	for _, p := range reserved {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// Ignored reports whether events from ip should be dropped entirely.
+func (d *Detector) IsIgnored(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	for _, p := range d.ignore {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	if d.allowPrivate {
+		return !ip.IsValid()
+	}
+	return !IsReportable(ip)
+}
+
+// Observe counts ev and returns a trigger the first time its rule's threshold
+// is reached within the window. The caller must check IsIgnored first.
+func (d *Detector) Observe(ev event.Event) *Trigger {
+	if ev.Time.Sub(d.lastSweep) > time.Minute {
+		d.sweep(ev.Time)
+	}
+	r, ok := d.rules[ev.Rule]
+	if !ok {
+		return nil
+	}
+	k := key{ev.IP.Unmap(), ev.Rule}
+	w := d.state[k]
+	if w == nil || ev.Time.Sub(w.start) > r.Window {
+		if w == nil && len(d.state) >= d.maxTracked {
+			d.Untracked++
+			return nil
+		}
+		w = &window{start: ev.Time}
+		d.state[k] = w
+	}
+	w.count++
+	w.last = ev.Time
+	before := len(w.cats)
+	w.cats = abuseipdb.MergeCategories(w.cats, ev.Categories)
+	// After firing, only re-trigger when the event adds categories, so the
+	// queued report picks them up (e.g. a second honeypot port).
+	if w.fired && len(w.cats) == before {
+		return nil
+	}
+	if !w.fired && w.count < r.Threshold {
+		return nil
+	}
+	w.fired = true
+	return &Trigger{
+		IP:         k.ip,
+		Source:     ev.Source,
+		Rule:       ev.Rule,
+		Categories: w.cats,
+		Count:      w.count,
+		Time:       ev.Time,
+	}
+}
+
+// Tracked returns how many (address, rule) windows are held in memory.
+func (d *Detector) Tracked() int { return len(d.state) }
+
+func (d *Detector) sweep(now time.Time) {
+	d.lastSweep = now
+	for k, w := range d.state {
+		if r, ok := d.rules[k.rule]; !ok || now.Sub(w.start) > r.Window {
+			delete(d.state, k)
+		}
+	}
+}

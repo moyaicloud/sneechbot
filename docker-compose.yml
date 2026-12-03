@@ -1,0 +1,51 @@
+# abusebot with Docker Compose.
+#
+#   cp config.example.yml config.yml   # edit it
+#   cp .env.example .env               # add your AbuseIPDB key
+#   docker compose up -d --build
+#
+# The dashboard is then on http://127.0.0.1:8080 on the host.
+
+services:
+  abusebot:
+    build: .
+    image: abusebot:latest
+    container_name: abusebot
+    restart: unless-stopped
+
+    # Host networking is required: with Docker's bridge network the honeypot
+    # would see the Docker gateway instead of the attacker's address, and the
+    # dashboard's 127.0.0.1 would be the container's, not the host's.
+    network_mode: host
+
+    env_file: .env
+    environment:
+      GOMEMLIMIT: 96MiB
+
+    volumes:
+      - ./config.yml:/etc/abusebot/config.yml:ro
+      # Mount the whole directory, not single files: a file bind mount pins
+      # the inode, so the bot would keep reading the old file after logrotate.
+      # Same path inside and out, so one config works for Docker and systemd.
+      - /var/log:/var/log:ro
+      - abusebot-data:/var/lib/abusebot
+
+    # auth.log and fail2ban.log are readable by group "adm" (GID 4 on
+    # Debian/Ubuntu). Check with: stat -c '%g %n' /var/log/auth.log
+    group_add:
+      - "4"
+
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]  # only needed for honeypot ports below 1024
+
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  abusebot-data:

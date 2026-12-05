@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/ports"
 	"github.com/moyaicloud/sneechbot/internal/reporter"
 	"github.com/moyaicloud/sneechbot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/websig"
 )
 
 //go:embed templates/*.html
@@ -395,6 +397,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		{"fail2ban jails", "No fail2ban bans recorded.", func() ([]store.NamedCount, error) {
 			return s.d.Store.TopJails(ctx, since, 8)
 		}, plain},
+		{"Web paths probed", "No web probes recorded.", func() ([]store.NamedCount, error) {
+			return s.topWebPaths(ctx, since, 8)
+		}, plain},
 		{"Ports blocked by the firewall", "No blocked connection attempts logged by UFW.", func() ([]store.NamedCount, error) {
 			return s.d.Store.TopPorts(ctx, event.SourceUFW, since, 8)
 		}, func(port string) (string, string, string) {
@@ -624,6 +629,31 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 			Quiet: windowText(a.QuietPeriod.D()), MaxWait: windowText(a.MaxWait.D())}
 	}
 	s.render(w, r, "ip", p)
+}
+
+// topWebPaths counts the sensitive paths web scanners probed.
+func (s *Server) topWebPaths(ctx context.Context, since time.Time, limit int) ([]store.NamedCount, error) {
+	details, err := s.d.Store.Details(ctx, event.SourceWeb, event.KindProbe, since, 20000)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for _, d := range details {
+		if p := websig.Classify(websig.ParseDetail(d)).Path; p != "" {
+			counts[p]++
+		}
+	}
+	out := make([]store.NamedCount, 0, len(counts))
+	for p, n := range counts {
+		out = append(out, store.NamedCount{Name: p, Count: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out[:min(limit, len(out))], nil
 }
 
 type allowlistPage struct {

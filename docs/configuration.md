@@ -11,12 +11,16 @@ sneechbot reads one YAML file:
 - [Secrets and environment variables](#secrets-and-environment-variables)
 - [Reporting to AbuseIPDB](#reporting-to-abuseipdb)
 - [Addresses that are never reported](#addresses-that-are-never-reported)
+  - [Trusting successful logins](#trusting-successful-logins)
 - [Sources](#sources)
   - [SSH](#ssh)
   - [fail2ban](#fail2ban)
   - [Firewall: UFW, iptables, nftables](#firewall-ufw-iptables-nftables)
+  - [Web server (nginx, Apache)](#web-server-nginx-apache)
+  - [Mail server (Postfix, Dovecot)](#mail-server-postfix-dovecot)
   - [Honeypot](#honeypot)
 - [Dashboard](#dashboard)
+  - [Dashboard actions](#dashboard-actions)
 - [Storage](#storage)
 - [Testing](#testing)
 
@@ -82,6 +86,19 @@ ignore:
 ```
 
 Private, loopback, link-local, CGNAT (`100.64.0.0/10`) and documentation ranges are always ignored. AbuseIPDB wouldn't accept them anyway.
+
+Single addresses can also be ignored from the dashboard, without editing the config: see [Dashboard actions](#dashboard-actions).
+
+### Trusting successful logins
+
+Under `trust:`. An address that **logs in successfully** is never reported, so mistyping your own password a few times never gets your own IP reported. This covers SSH (`Accepted password/publickey …`) and, when the mail source is on, mail logins.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `successful_logins` | `true` | Trust addresses that log in successfully. Any queued report for the address is cancelled, its counts are reset, and its later events are ignored. |
+| `duration` | `720h` (30 days) | How long the trust lasts after each login. Each new login extends it. Between `1h` and `8760h`. |
+
+The overview shows **Recent successful logins**, and the Allowlist page lists every trusted address. That's also a security signal: an address you don't recognise there means someone else logged in.
 
 ---
 
@@ -171,6 +188,44 @@ sources:
 
 **If outgoing traffic is denied** (`ufw default deny outgoing`), allow HTTPS out (`sudo ufw allow out 443/tcp`), or reports can't reach AbuseIPDB.
 
+### Web server (nginx, Apache)
+
+Under `sources: webserver:`. Off by default: turn it on if the server runs a website. It reads access logs in the **combined** or **common** format, which are the defaults of nginx and Apache.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turn the source on. |
+| `paths` | `[/var/log/nginx/access.log]` | Access logs to read. Apache's is `/var/log/apache2/access.log`. Globs work, for example `/var/log/nginx/*access.log` for one log per site. |
+| `probe_threshold` | `3` | Different sensitive paths probed, and refused by your server, within `window`, that trigger a report. At least 2. |
+| `window` | `24h` | How long probes count. |
+| `categories` | `[21]` | Web App Attack, for exploit attempts. |
+| `probe_categories` | `[19, 21]` | Bad Web Bot and Web App Attack, for probes. |
+| `ignore_paths` | `[]` | Path prefixes that are legitimate on your site and never count, for example `[/wp-login.php]` on a WordPress site. |
+
+What counts:
+- **An exploit attempt counts on its own.** That covers path traversal, system file reads, Log4Shell (in the URL or the User-Agent), command injection, PHP code injection, SQL injection, XSS, Laravel Ignition, Shellshock and known router/IoT exploits. It also covers attack tools that name themselves in the User-Agent, such as sqlmap, nikto, nuclei and wpscan. Research scanners such as zgrab and Censys are not attack tools and aren't counted.
+- **A probe for a sensitive path counts only if your server refused it** (400, 401, 403, 404, 405, 410 or 444). Sensitive paths include `/.env`, `/.git/`, `wp-login.php`, phpMyAdmin, admin consoles, and backups or database dumps. A path your server served (200) never counts.
+- **Ordinary 404s never count,** so a visitor following broken links is never reported.
+
+**Behind Cloudflare** (or another proxy), your web server logs the proxy's address instead of the visitor's, unless you restore it with nginx's `real_ip` module or Apache's `mod_remoteip`. Requests logged with Cloudflare's addresses are skipped, so Cloudflare is never reported, and the source turns **Down** with this explanation until the log shows real addresses. A local reverse proxy (`127.0.0.1`) is already ignored as a private address.
+
+### Mail server (Postfix, Dovecot)
+
+Under `sources: mail:`. Off by default: turn it on if the server runs a mail server.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turn the source on. |
+| `mode` | `file` | `file` reads `path`. `journald` reads the journal of the `postfix*` and `dovecot*` units (systemd install only). |
+| `path` | `/var/log/mail.log` | The mail log. |
+| `threshold`, `window` | `5`, `10m` | This many failed logins within the window trigger a report. |
+| `categories` | `[18]` | Brute-Force. |
+
+What counts:
+- **Failed logins:** Postfix SMTP AUTH (`SASL … authentication failed`, on port 25 and submission) and Dovecot IMAP, POP3, submission and ManageSieve (`auth failed`).
+- **Successful logins:** Postfix `sasl_username` and Dovecot `Login:` make the address trusted (see [Trusting successful logins](#trusting-successful-logins)).
+- **No usernames:** mail usernames are often real email addresses of your users, so they're never stored or reported.
+
 ### Honeypot
 
 Under `sources: honeypot:`. sneechbot listens on decoy ports that no real service uses. Nobody legitimate connects to them, so connections there are scans.
@@ -180,7 +235,8 @@ Under `sources: honeypot:`. sneechbot listens on decoy ports that no real servic
 - `name`, which appears in reports as in `2323/telnet`;
 - `categories`;
 - optionally `banner`, text sent on connect, such as a fake SSH greeting;
-- optionally `prompts`, which make it a fake login: the decoy answers each line typed with the next prompt.
+- optionally `prompts`, which make it a fake login: the decoy answers each line typed with the next prompt;
+- optionally `protocol: http`, which makes it a fake **web server**. It answers every request with a plain nginx-style 404, and records the request line and User-Agent. An exploit attempt there (see [Web server](#web-server-nginx-apache) for what counts) counts on its own, and adds 21 Web App Attack. The default config has an HTTP decoy on port **8088**.
 
 Pick ports no real service uses. Ports below 1024 (such as 23) work too, because the systemd unit and the Docker image allow them.
 
@@ -222,6 +278,26 @@ Under `web:`.
 - **Cloudflare Tunnel**, behind a Cloudflare Access login: see [cloudflare-tunnel.md](cloudflare-tunnel.md). If the dashboard is ever opened through Cloudflare with no login in front, every page shows an **Open to the internet** warning.
 
 If the port is taken, sneechbot stops with `dashboard cannot listen on …: address already in use`. The Docker health check follows the port automatically.
+
+### Dashboard actions
+
+The dashboard can change what the bot does, without editing the config:
+
+| Where | Button | Effect |
+|---|---|---|
+| An address's page | **Never report this address** (with an optional note) | Adds it to the allowlist until removed, cancels its queued report and resets its counts. |
+| An address's page | **Stop ignoring** / **Remove the trust** | Takes it off the allowlist; its next attacks count again. |
+| A queued report (address page or overview queue) | **Send now** | Sends it without waiting for the address to go quiet. |
+| A queued report | **Cancel** | Cancels it and resets the address's counts, so it's only reported if it attacks again. |
+| **Allowlist** page | **Add an address**, **Remove** | Manage ignored and trusted addresses. |
+
+The buttons are protected:
+- **A form token:** every form carries a token another site can't read, and requests from other sites are refused.
+- **Your password:** when one is set, actions need it.
+- **Cloudflare without a login:** actions are refused entirely when the dashboard is opened through Cloudflare with no login in front.
+- **Logging:** every action is written to sneechbot's log.
+
+Addresses added here are single IPs. For networks, use `ignore` in the config.
 
 ---
 

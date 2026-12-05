@@ -269,6 +269,7 @@ func (a *App) logStartup() {
 	}
 	a.Log.Info("sneechbot started", "version", a.Version, "mode", mode,
 		"ssh", c.Sources.SSH.Enabled, "fail2ban", c.Sources.Fail2ban.Enabled, "ufw", c.Sources.UFW.Enabled,
+		"web", c.Sources.Webserver.Enabled, "mail", c.Sources.Mail.Enabled,
 		"honeypot_ports", len(c.Sources.Honeypot.Ports)*boolInt(c.Sources.Honeypot.Enabled),
 		"db", c.Storage.Path)
 	if c.Testing.AllowPrivateIPs {
@@ -281,10 +282,11 @@ func (a *App) logStartup() {
 const replayLimit = 100_000
 
 // Replay feeds the stored events of the sources with long windows (the
-// honeypot and the firewall, 24 h by default) back into the detector, so a
-// restart does not reset their counts: an address that hit some ports before
-// the restart and more after is still reported. Addresses already reported
-// stay in cooldown (Reporter.Trigger checks), so nothing is reported twice.
+// honeypot, the web server and the firewall, 24 h by default) back into the
+// detector, so a restart does not reset their counts: an address that hit
+// some ports before the restart and more after is still reported. Addresses
+// already reported stay in cooldown (Reporter.Trigger checks), so nothing is
+// reported twice.
 func (a *App) Replay(ctx context.Context) error {
 	src := &a.Cfg.Sources
 	if h := &src.Honeypot; h.Enabled {

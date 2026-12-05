@@ -18,7 +18,9 @@ This page explains what sneechbot does with what it sees: from a log line to a r
 ```
 auth.log / journald ─┐
 fail2ban.log ────────┤
-ufw.log / kernel ────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
+ufw.log / kernel ────┤
+web access logs ─────┤
+mail.log ────────────┼─► events ─► detector ──────────► queue ─► reporter ─► AbuseIPDB /report
 honeypot ports ──────┘     │      (threshold within     (waits for (cooldown, daily budget,
                            │       a window, per IP)    6 h quiet,  retries, 429 pauses)
                            │                            max 24 h)
@@ -42,9 +44,13 @@ honeypot ports ──────┘     │      (threshold within     (waits f
 | SSH | Scanners: no SSH handshake | 3 in 10 min | 14 Port Scan, 22 SSH |
 | fail2ban | Every `Ban` | 1 | per jail, e.g. `sshd` → 18, 22 |
 | Firewall | Blocked new connection attempts | 10 **different** ports in 24 h | 14 Port Scan |
-| Honeypot | Connections to decoy ports | 2 different ports, 3 connections, or a login attempt, in 24 h | 14 plus the port's own (22 SSH, 23 IoT); 18 for a login |
+| Web server | Exploit attempts; probes for sensitive paths your server refused | 1 exploit, or 3 **different** probed paths in 24 h | 21 Web App Attack; probes 19 Bad Web Bot + 21 |
+| Mail server | Failed Postfix/Dovecot logins | 5 in 10 min | 18 Brute-Force |
+| Honeypot | Connections to decoy ports | 2 different ports, 3 connections, a login attempt, or an exploit on the HTTP decoy, in 24 h | 14 plus the port's own (22 SSH, 23 IoT); 18 for a login; 21 for an exploit |
 
-A single connection to one decoy port, or repeated hits on one firewall port, are recorded but never reported on their own. [configuration.md](configuration.md#sources) has the details for each source.
+A single connection to one decoy port, repeated hits on one firewall port, or an ordinary 404 on your website are recorded but never reported on their own. [configuration.md](configuration.md#sources) has the details for each source.
+
+**Addresses that log in successfully are never reported.** A successful SSH or mail login trusts the address for 30 days. Its queued report is cancelled and its counts are reset, so mistyping your own password never gets your own IP reported. The dashboard lists these logins, and an address you can't place there means someone else logged in. The dashboard can also ignore any address by hand.
 
 **Each report waits until the attack is over**, so it can describe all of it:
 - it's sent once the address has been **quiet for 6 hours** (`quiet_period`);
@@ -59,7 +65,9 @@ The comment is built from every event in the episode, plus the day before it beg
 - **SSH:** failed logins and their rate, and the number of non-existent usernames, with the most-tried ones and their counts.
 - **Scanners:** connections that never completed the SSH handshake, and how they failed.
 - **Firewall:** blocked attempts, the number of different ports and their range, protocols, and the most-tried ports with service names (`3389/rdp`).
-- **Honeypot:** the decoy ports hit, login attempts, and what the client sent.
+- **Web:** malicious requests, the sensitive paths probed, the kinds of exploit (for example "Log4Shell (x2), path traversal"), and one example request.
+- **Mail:** failed logins, their rate, and how many per protocol (SMTP, IMAP …).
+- **Honeypot:** the decoy ports hit, login attempts, exploit attempts on the HTTP decoy, and what the client sent.
 - **fail2ban:** bans and jails.
 
 It never exceeds AbuseIPDB's 1,024-character limit, and the closing signature is always kept. Example (one line, wrapped here):
@@ -81,10 +89,11 @@ The events are counted as they're read from the database, so even a day of brute
 
 ## Privacy safeguards
 
-- **Nothing raw:** reports never include raw log lines or the names of **real** accounts. Only usernames that don't exist on your server are listed, and `include_usernames: none` turns even that off.
+- **Nothing raw:** reports never include raw log lines or the names of **real** accounts. Only SSH usernames that don't exist on your server are listed, and `include_usernames: none` turns even that off. Mail usernames are never stored at all.
 - **Your names are redacted:** the server's hostname and network addresses, plus anything under `abuseipdb.redact`, are replaced with `[redacted]`. That includes text the attacker sent, such as honeypot payloads.
 - **Unreportable addresses are skipped:** private, loopback, link-local, CGNAT and documentation addresses are never reported, and nor is anything under `ignore`.
-- **Usernames can't frame an innocent address.** They're chosen by the attacker, so the SSH parser always takes the IP from the part of the line sshd writes itself. A username crafted to contain an address can't get that address reported.
+- **Usernames can't frame an innocent address.** They're chosen by the attacker, so the SSH parser always takes the IP from the part of the line sshd writes itself, and the Dovecot parser takes the `rip=` that Dovecot writes after the username. A username crafted to contain an address can't get that address reported.
+- **Cloudflare is never reported.** A website behind Cloudflare logs Cloudflare's addresses unless the web server restores visitors' real ones. Such requests are skipped.
 - **The dashboard is private by default:** it's read-only and listens only on `127.0.0.1`. It refuses a public address without a password, and warns when it's reached through Cloudflare with no login in front.
 
 ## AbuseIPDB limits and errors

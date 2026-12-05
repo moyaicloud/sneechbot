@@ -2,7 +2,7 @@
 
 **Automatic [AbuseIPDB](https://www.abuseipdb.com/) reporting for your own server, with a built-in dashboard.**
 
-sneechbot watches your server for attacks, such as SSH brute force, port scans and bots probing decoy ports. When an address has clearly misbehaved, it waits until the attack is over and reports it to AbuseIPDB with a detailed, readable summary. A dashboard shows what it caught.
+sneechbot watches your server for attacks, such as SSH brute force, port scans, web exploit scanners, mail password guessing and bots probing decoy ports. When an address has clearly misbehaved, it waits until the attack is over and reports it to AbuseIPDB with a detailed, readable summary. A dashboard shows what it caught.
 
 | Contents |
 |---|
@@ -12,19 +12,22 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans a
 
 ## Features
 
-- **Four sources:**
+- **Six sources:**
   - SSH logs (`auth.log` or the systemd journal);
   - fail2ban bans;
   - your firewall's blocked connections (UFW, or plain iptables/nftables);
-  - a built-in honeypot on decoy ports.
+  - your website's access logs (nginx, Apache): exploit attempts, and bots probing for files like `/.env`;
+  - your mail server's logins (Postfix, Dovecot);
+  - a built-in honeypot on decoy ports, including a fake web server.
 - **Reports only clear abuse.** Thresholds filter out noise: a single connection, or a client retrying one port, is never reported on its own.
 - **One detailed report per attack.** It waits until the address has been quiet for 6 hours (at most 24), then sends the full picture: span, rates, usernames tried, ports, payloads and bans.
+- **Never reports you.** An address that logs in successfully over SSH or to your mail server is trusted for 30 days, so mistyping your own password never gets you reported.
 - **Safe by default:**
   - it starts in dry-run mode;
   - it never goes over your daily limits or your AbuseIPDB account's quota;
   - it never includes raw logs, real account names or your own addresses;
   - it never reports private or ignored addresses.
-- **A dashboard:** charts, source health, the queue, top countries and networks, and every report with its exact comment. It's private by default.
+- **A dashboard:** charts, source health, the queue, top countries and networks, and every report with its exact comment. Buttons ignore an address, or send or cancel a queued report. It's private by default.
 - **Light:** a single Go binary using about 20–40 MB of RAM. Runs with systemd or Docker.
 
 ## What it reports
@@ -34,9 +37,11 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans a
 | **SSH** | fails 5 logins in 10 minutes, or makes 3 scanner connections (no handshake) | Brute-Force, SSH (Port Scan for scanners) |
 | **fail2ban** | is banned by any jail | per jail, e.g. `sshd` → Brute-Force, SSH |
 | **Firewall** | hits 10 **different** blocked ports within 24 hours | Port Scan |
-| **Honeypot** | hits 2 decoy ports, connects 3 times, or types a login at the fake telnet prompt, within 24 hours | Port Scan, plus SSH or IoT; Brute-Force for a login |
+| **Web server** | sends 1 exploit attempt (Log4Shell, path traversal …), or probes 3 **different** sensitive paths your server refused, within 24 hours | Web App Attack; Bad Web Bot for probes |
+| **Mail server** | fails 5 logins in 10 minutes (SMTP, IMAP, POP3) | Brute-Force |
+| **Honeypot** | hits 2 decoy ports, connects 3 times, types a login at the fake telnet prompt, or sends an exploit to the fake web server, within 24 hours | Port Scan, plus SSH or IoT; Brute-Force for a login; Web App Attack for an exploit |
 
-Everything an address does goes into one report, sent once it has been quiet for 6 hours (or after 24 hours of activity). [How it works](docs/how-it-works.md) explains the details.
+Ordinary 404s on your website, and addresses that log in successfully, are never reported. Everything an address does goes into one report, sent once it has been quiet for 6 hours (or after 24 hours of activity). [How it works](docs/how-it-works.md) explains the details.
 
 ## Example report
 
@@ -80,7 +85,7 @@ sudo make install
 ```
 
 1. Put `ABUSEIPDB_API_KEY=…` in `/etc/sneechbot/sneechbot.env`.
-2. Review `/etc/sneechbot/config.yml`. On servers without `/var/log/auth.log`, set `sources.ssh.mode: journald`.
+2. Review `/etc/sneechbot/config.yml`. On servers without `/var/log/auth.log`, set `sources.ssh.mode: journald`. If the server runs a website or a mail server, turn on `sources.webserver` or `sources.mail`.
 3. Then:
 
 ```bash
@@ -146,14 +151,16 @@ Then browse to http://127.0.0.1:8080. To reach it from anywhere, put it [behind 
 It shows:
 - **Overview:**
   - reports today, this week and in total;
-  - the queue, with when each report goes out;
+  - the queue, with when each report goes out, and buttons to send or cancel each report;
   - reports per day, and events per hour by source;
   - your daily budget and AbuseIPDB quota;
   - source health;
-  - top countries, networks, usernames, ports and jails;
+  - top countries, networks, usernames, ports, jails and web paths probed;
+  - recent successful logins: an address you don't recognise there means someone else logged in;
   - recent reports.
 - **Reported IPs:** filter by address, source, category, country, score or status.
-- **One address:** its AbuseIPDB lookup, every report with its exact comment, its raw events, and why it hasn't been reported yet.
+- **One address:** its AbuseIPDB lookup, every report with its exact comment, its raw events, and why it hasn't been reported yet. A button stops it from ever being reported.
+- **Allowlist:** the addresses that are never reported: trusted logins, and those you ignored from the dashboard.
 - **JSON:** `/api/stats.json` and `/api/reports.json`; `/healthz` for uptime checks.
 
 ## Documentation
@@ -165,6 +172,7 @@ It shows:
 | [How it works](docs/how-it-works.md) | Thresholds, what reports contain, privacy, AbuseIPDB limits, reliability. |
 | [Troubleshooting](docs/troubleshooting.md) | Problems and fixes. |
 | [Cloudflare Tunnel](docs/cloudflare-tunnel.md) | Opening the dashboard from anywhere, behind a Cloudflare Access login. |
+| [Roadmap](docs/roadmap.md) | Planned features: notifications, and feeds for other tools. |
 
 ## Updating
 
@@ -197,7 +205,8 @@ make build && ./bin/sneechbot -config config.example.yml verify
 | Path | Contents |
 |---|---|
 | `cmd/sneechbot` | The command-line program. |
-| `internal/sources` | SSH, fail2ban and firewall parsers, and the honeypot. |
+| `internal/sources` | SSH, fail2ban, firewall, web and mail parsers, and the honeypot. |
+| `internal/websig` | Web attack signatures, shared by the web source and the honeypot's fake web server. |
 | `internal/detect` | Thresholds and windows. |
 | `internal/reporter` | Queue, report comments and API handling. |
 | `internal/abuseipdb` | The AbuseIPDB API client. |

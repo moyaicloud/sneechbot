@@ -331,3 +331,17 @@ func TestFlagAndComma(t *testing.T) {
 		t.Fatal("comma")
 	}
 }
+
+func TestDetailParts(t *testing.T) {
+	for _, tc := range []struct{ in, main, ua string }{
+		{`GET /.env HTTP/1.1\nUser-Agent: python-requests/2.31`, `GET /.env HTTP/1.1`, `python-requests/2.31`},
+		{`GET /.env HTTP/1.1`, `GET /.env HTTP/1.1`, ``},
+		// A raw payload with headers stays whole.
+		{`GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: curl/8\r\n`, `GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: curl/8\r\n`, ``},
+		{`root\r\nxc3511\r\n`, `root\r\nxc3511\r\n`, ``},
+	} {
+		if got := detailParts(tc.in); got.Main != tc.main || got.UA != tc.ua {
+			t.Errorf("detailParts(%q) = %+v", tc.in, got)
+		}
+	}
+}

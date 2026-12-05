@@ -288,7 +288,10 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		EventCount: ev.Count(),
 	}
 	why := "quiet for " + r.Cfg.QuietPeriod.D().String()
-	if !now.Before(rep.FirstSeen.Add(r.Cfg.MaxWait.D())) {
+	switch {
+	case rep.SendNow:
+		why = "sent from the dashboard"
+	case !now.Before(rep.FirstSeen.Add(r.Cfg.MaxWait.D())):
 		why = "active for " + r.Cfg.MaxWait.D().String()
 	}
 

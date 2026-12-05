@@ -92,7 +92,7 @@ sudo ss -tlnp
 Look at the `Local Address:Port` column:
 - The line whose process is `sshd` (or `systemd` on Ubuntu 24.04, where SSH is socket-activated) shows your SSH port, usually **22**. Write it down.
 - Note any other ports you see on `0.0.0.0` or `*`, such as 80 and 443 for a website. You will keep those open in the firewall.
-- sneechbot's decoys use ports **2222, 2323 and 5555** by default. If any of them is already in use (some people move SSH to 2222), you will pick another decoy port in step 8.
+- sneechbot's decoys use ports **2222, 2323, 5555 and 8088** by default. If any of them is already in use (some people move SSH to 2222, and some apps use 8088), you will pick another decoy port in step 8.
 
 ---
 
@@ -192,6 +192,10 @@ sudo ufw allow 2323/tcp
 sudo ufw allow 5555/tcp
 ```
 
+```bash
+sudo ufw allow 8088/tcp
+```
+
 **Turn on logging** so sneechbot can see what UFW blocks. `low` is enough:
 
 ```bash
@@ -232,7 +236,7 @@ This needs some care, because a mistake in firewall rules can lock you out. Keep
 **nftables.** Edit your rules file, usually `/etc/nftables.conf`. In the `input` chain, add the decoy ports to the accepted ports, and add the log rule as the **last** rule, just before the chain's drop policy takes effect:
 
 ```
-tcp dport { 2222, 2323, 5555 } accept
+tcp dport { 2222, 2323, 5555, 8088 } accept
 tcp flags & (syn | ack) == syn limit rate 30/minute log prefix "FW-DROP: "
 ```
 
@@ -259,7 +263,7 @@ sudo iptables -I INPUT <n> -p tcp --syn -m limit --limit 30/min -j LOG --log-pre
 ```
 
 ```bash
-sudo iptables -I INPUT <n> -p tcp -m multiport --dports 2222,2323,5555 -j ACCEPT
+sudo iptables -I INPUT <n> -p tcp -m multiport --dports 2222,2323,5555,8088 -j ACCEPT
 ```
 
 Save them so they survive a reboot. This needs the `iptables-persistent` package, which Oracle Cloud's Ubuntu images already have:
@@ -457,7 +461,7 @@ Go through these, using your notes:
 
 **a) Keep `dry_run: true` for now.** In a dry run, sneechbot detects and records everything but sends nothing; you'll switch it off in step 11.
 
-**b) Never report yourself.** Under `ignore`, add your home IP, office or VPN ranges, and any monitoring service that connects to your server:
+**b) Never report yourself.** sneechbot already trusts every address that logs in successfully over SSH (or to your mail server), so mistyping your own password never gets you reported. Still, under `ignore`, add your home IP, office or VPN ranges, and any monitoring service that connects to your server:
 
 ```yaml
 ignore:
@@ -488,7 +492,34 @@ ignore:
 
 **f) fail2ban:** if you installed it in step 6, leave `fail2ban:` as it is. Otherwise set `enabled: false` under it.
 
-**g) Decoy ports:** if 2222, 2323 or 5555 is used by a real service on your server (step 2), change that `port:` under `honeypot:` → `ports:` to an unused port. Then open the new port in your firewall, as in step 5.
+**g) Decoy ports:** if 2222, 2323, 5555 or 8088 is used by a real service on your server (step 2), change that `port:` under `honeypot:` → `ports:` to an unused port. Then open the new port in your firewall, as in step 5.
+
+**h) Your website,** if the server runs nginx or Apache. Skip this if it doesn't. sneechbot then reports exploit attempts (such as Log4Shell or path traversal) and bots probing for files like `/.env` or `/.git/config`. Ordinary 404s are never reported. Find your access logs:
+
+```bash
+ls -l /var/log/nginx/ /var/log/apache2/
+```
+
+Under `sources:` → `webserver:`, set `enabled: true`, and set `paths` to your access logs:
+
+| Your web server | `paths:` |
+|---|---|
+| nginx, one `access.log` | `[/var/log/nginx/access.log]` (the default) |
+| Apache, one `access.log` | `[/var/log/apache2/access.log]` |
+| One log per site, such as `example.com.access.log` | a pattern: `[/var/log/nginx/*access.log]` |
+
+A pattern is read when sneechbot starts: after adding a site with its own log, restart sneechbot. sneechbot reads the default log format of both servers (`combined`). A custom `log_format` must start the same way: address, two fields, `[time]`, `"request"`, status.
+
+- **If the site is behind Cloudflare** (an orange cloud in Cloudflare's DNS settings, or a Cloudflare Tunnel), the log shows Cloudflare's addresses or `127.0.0.1` instead of your visitors'. sneechbot skips those requests and says so on the dashboard. Make your web server log the real addresses with nginx's `real_ip` or Apache's `mod_remoteip`, as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/). Through a Cloudflare Tunnel, trust `127.0.0.1` instead of Cloudflare's ranges.
+- **If your site uses a path sneechbot considers sensitive**, such as `/wp-login.php` on WordPress or `/phpmyadmin`, and your visitors can get errors there, add it under `ignore_paths:`, for example `ignore_paths: [/wp-login.php]`.
+
+**i) Your mail server,** if the server runs Postfix or Dovecot to receive mail. Skip this if it doesn't. sneechbot then reports password guessing on SMTP, IMAP and POP3, and trusts addresses whose users log in. Check where the mail log is:
+
+```bash
+ls -l /var/log/mail.log
+```
+
+Under `sources:` → `mail:`, set `enabled: true`. If the file doesn't exist, also change `mode: file` to `mode: journald`.
 
 Save and quit.
 
@@ -547,11 +578,21 @@ Keep that window open, then open **http://127.0.0.1:8080** in your browser.
 
 **Check the Sources panel** on the overview page. Every source should be **Up**:
 - `ssh`, `fail2ban`, `ufw`;
-- the honeypot, plus each decoy port, such as `honeypot:2222`.
+- `web` and `mail`, if you turned them on;
+- the honeypot, plus each decoy port, such as `honeypot:2222` and `honeypot:8088`.
 
 If one is **Down**, its message says why. The most common one is *"the firewall blocks this port"*: open that decoy port in your firewall (step 5).
 
 Events arrive within minutes to hours, depending on how busy your server is.
+
+**Check Recent successful logins** on the overview. It lists every address that logged in over SSH or to your mail server, and that sneechbot therefore trusts. Your own address should be there, from the SSH session you're using. **An address you don't recognise means someone else logged in.**
+
+**The dashboard has buttons for fixing things** without editing the config:
+- on an address's page, **Never report this address** (with an optional note) ignores it from then on, and **Stop ignoring this address** undoes that;
+- in the queue, **Send now** reports an address without waiting for it to go quiet, and **Cancel** drops its report;
+- the **Allowlist** page lists the trusted and ignored addresses, each with a **Remove** button, and can add an address by hand.
+
+These buttons are turned off when the dashboard is reachable from the internet without a login.
 
 **To open the dashboard from anywhere,** without an SSH tunnel, publish it through a Cloudflare Tunnel behind a login: see [cloudflare-tunnel.md](cloudflare-tunnel.md).
 
@@ -562,7 +603,7 @@ Events arrive within minutes to hours, depending on how busy your server is.
 **Leave it in dry run for a day or two,** and look at what it would report:
 - **The overview's queue** shows addresses waiting to be reported. A report waits until the address has been quiet for 6 hours, or at most 24 hours from its first activity.
 - **Reported IPs** lists finished dry-run reports. Click one to see the **exact comment** that would be sent to AbuseIPDB.
-- **Check the reports look right:** nothing of yours is in them, no address you know, no private names. If something's wrong, adjust `ignore` or `redact`, then run `sudo systemctl restart sneechbot`.
+- **Check the reports look right:** nothing of yours is in them, no address you know, no private names. An address that shouldn't be reported: open its page and click **Never report this address**. Private names in a report: add them under `redact`, then run `sudo systemctl restart sneechbot`.
 
 **Go live** when you're happy. Open the config:
 

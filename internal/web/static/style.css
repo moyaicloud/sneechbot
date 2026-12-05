@@ -1,8 +1,8 @@
 /* sneechbot dashboard. Color roles follow a validated data-viz palette:
-   series slots 1-4 (ssh, fail2ban, honeypot, ufw) pass the adjacent CVD and
+   series slots 1-6 (ssh, fail2ban, honeypot, ufw, web, mail) pass the adjacent CVD and
    contrast checks on both surfaces (they are only ever used as stacked bars,
    never all-pairs); light-mode orange/aqua/yellow sit under 3:1, so every
-   chart ships a legend and a table view. Status colors are reserved for state and always
+   chart ships a legend and a table view. (Light-mode magenta, slot 5, too.) Status colors are reserved for state and always
    come with an icon and a text label. */
 
 :root {
@@ -20,6 +20,8 @@
   --series-2: #f47230;
   --series-3: #00b894;
   --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
   --track: #cce3fd;
   --good: #0aac23;
   --good-text: #006c10;
@@ -54,6 +56,8 @@
     --series-2: #e76624;
     --series-3: #00a888;
     --series-4: #d28e05;
+    --series-5: #e24d8b;
+    --series-6: #0aac23;
     --track: #0e3d7e;
     --good-text: #53c556;
     --good-tint: #12301a;
@@ -160,6 +164,8 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 .chart .s2 { fill: var(--series-2); }
 .chart .s3 { fill: var(--series-3); }
 .chart .s4 { fill: var(--series-4); }
+.chart .s5 { fill: var(--series-5); }
+.chart .s6 { fill: var(--series-6); }
 .chart .hit { fill: transparent; }
 .chart .mark { outline: none; cursor: default; }
 .chart .mark:hover path, .chart .mark:focus path { opacity: 0.78; }
@@ -171,6 +177,8 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 .swatch.s2, .key.s2 { background: var(--series-2); }
 .swatch.s3, .key.s3 { background: var(--series-3); }
 .swatch.s4, .key.s4 { background: var(--series-4); }
+.swatch.s5, .key.s5 { background: var(--series-5); }
+.swatch.s6, .key.s6 { background: var(--series-6); }
 .tableview { margin-top: 8px; }
 .tableview summary { cursor: pointer; color: var(--link); font-size: 12px; width: max-content; }
 .tableview table { margin-top: 8px; }

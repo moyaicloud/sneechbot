@@ -52,6 +52,30 @@ func (s *Server) actionsAllowed(r *http.Request) (bool, string) {
 	return true, ""
 }
 
+// sameSite says whether a request came from the dashboard's own pages.
+// Browsers vouch for that in Sec-Fetch-Site, which a page cannot set. Only
+// older browsers, which lack it, have their Origin compared with the host
+// the request was made to: Host, or X-Forwarded-Host from a reverse proxy
+// that rewrites Host. (A cross-site form cannot set either header.)
+func sameSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return true
+	case "":
+	default:
+		return false
+	}
+	o := r.Header.Get("Origin")
+	if o == "" || o == "null" {
+		return true // nothing to compare; the form token still has to match
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+	return u.Host == r.Host || (u.Host != "" && u.Host == r.Header.Get("X-Forwarded-Host"))
+}
+
 // action wraps a POST handler with the checks every action needs: actions
 // allowed, a same-site request, and a valid form token. The handler returns
 // a message for the log-free error page, or "" on success; the browser is
@@ -62,15 +86,9 @@ func (s *Server) action(fn func(r *http.Request) (status int, msg string)) http.
 			s.fail(w, r, http.StatusForbidden, why)
 			return
 		}
-		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		if !sameSite(r) {
 			s.fail(w, r, http.StatusForbidden, "This request came from another site and was refused.")
 			return
-		}
-		if o := r.Header.Get("Origin"); o != "" && o != "null" {
-			if u, err := url.Parse(o); err != nil || u.Host != r.Host {
-				s.fail(w, r, http.StatusForbidden, "This request came from another site and was refused.")
-				return
-			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 		if err := r.ParseForm(); err != nil {

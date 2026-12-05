@@ -189,6 +189,27 @@ func (s *Store) TopHoneypotPorts(ctx context.Context, since time.Time, limit int
 	return s.TopPorts(ctx, "honeypot", since, limit)
 }
 
+// Details returns the details of recent events of one source and kind,
+// newest first, for counts the database can't do itself (web paths).
+func (s *Store) Details(ctx context.Context, source, kind string, since time.Time, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT detail FROM events WHERE source = ? AND kind = ? AND ts >= ? ORDER BY ts DESC LIMIT ?`,
+		source, kind, unix(since), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // TopPorts counts events from source per destination port.
 func (s *Store) TopPorts(ctx context.Context, source string, since time.Time, limit int) ([]NamedCount, error) {
 	return s.namedCounts(ctx,

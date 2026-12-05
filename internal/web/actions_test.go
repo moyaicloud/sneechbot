@@ -80,6 +80,7 @@ func TestActions(t *testing.T) {
 		"forged token":    {url.Values{"ip": {"45.135.232.10"}, "csrf": {"x" + tok[1:]}}, nil, http.StatusForbidden},
 		"other origin":    {form("ip", "45.135.232.10"), map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
 		"cross-site":      {form("ip", "45.135.232.10"), map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		"same-site":       {form("ip", "45.135.232.10"), map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
 		"open through CF": {form("ip", "45.135.232.10"), map[string]string{"Cf-Ray": "8f1a-VIE"}, http.StatusForbidden},
 		"not an address":  {form("ip", "evil"), nil, http.StatusBadRequest},
 	} {
@@ -93,6 +94,16 @@ func TestActions(t *testing.T) {
 	// Through Cloudflare *with* an Access login it works.
 	if rec := post(s, "/actions/ignore", form("ip", "45.135.232.10"), map[string]string{"Cf-Ray": "8f1a-VIE", "Cf-Access-Jwt-Assertion": "x.y.z"}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("behind Access: %d", rec.Code)
+	}
+	// Behind a reverse proxy that rewrites Host, the browser's own word counts,
+	// and so does X-Forwarded-Host for older browsers.
+	for name, hdr := range map[string]map[string]string{
+		"sec-fetch-site":   {"Origin": "https://sneech.example.org", "Sec-Fetch-Site": "same-origin"},
+		"x-forwarded-host": {"Origin": "https://sneech.example.org", "X-Forwarded-Host": "sneech.example.org"},
+	} {
+		if rec := post(s, "/actions/ignore", form("ip", "45.135.232.10"), hdr); rec.Code != http.StatusSeeOther {
+			t.Errorf("proxy, %s: status %d", name, rec.Code)
+		}
 	}
 	// Never redirect to another site.
 	for _, back := range []string{"//evil.example/x", "https://evil.example", "\\\\evil", ""} {

@@ -39,6 +39,7 @@ func (s *Server) funcs() template.FuncMap {
 		"statusLevel":   statusLevel,
 		"kindLabel":     kindLabel,
 		"eventLabel":    eventLabel,
+		"detailParts":   detailParts,
 		"sourceSlot":    sourceSlot,
 		"dict":          dict,
 	}
@@ -229,6 +230,21 @@ func eventLabel(source, kind string) string {
 		return "probed a sensitive path"
 	}
 	return kindLabel(kind)
+}
+
+// DetailParts is an event detail split for display.
+type DetailParts struct{ Main, UA string }
+
+// detailParts splits a web request detail, written as "<request line>\n
+// User-Agent: <agent>" (the newline escaped as the two characters `\n`),
+// so the agent can go on its own line. Anything else, such as a raw
+// payload that happens to contain HTTP headers, is left whole.
+func detailParts(d string) DetailParts {
+	main, ua, ok := strings.Cut(d, `\nUser-Agent: `)
+	if rest := main + ua; !ok || strings.Contains(rest, `\n`) || strings.Contains(rest, `\r`) {
+		return DetailParts{Main: d}
+	}
+	return DetailParts{Main: main, UA: ua}
 }
 
 // sourceSlot is the fixed categorical slot of a source (1-based).

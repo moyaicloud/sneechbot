@@ -93,7 +93,7 @@
         <td>{{eventLabel .Source .Kind}}</td>
         <td class="num">{{if .Port}}{{eventPort .Source .Port}}{{end}}</td>
         <td class="mono">{{.Username}}</td>
-        <td class="mono wrap">{{if ne .Detail (eventLabel .Source .Kind)}}{{.Detail}}{{end}}</td>
+        <td class="mono wrap">{{if ne .Detail (eventLabel .Source .Kind)}}{{with detailParts .Detail}}{{.Main}}{{with .UA}}<br><span class="muted">User-Agent: {{.}}</span>{{end}}{{end}}{{end}}</td>
       </tr>
     {{else}}
       <tr><td colspan="6" class="empty">No stored events. Events older than the retention period are deleted.</td></tr>

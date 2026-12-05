@@ -52,8 +52,10 @@ func TestParseSSHLine(t *testing.T) {
 			true, "80.94.95.11", event.KindScan, ""},
 		{"ipv4-mapped", "Dec  3 14:02:15 web1 sshd[813]: Did not receive identification string from ::ffff:80.94.95.11 port 61000",
 			true, "80.94.95.11", event.KindScan, ""},
-		{"accepted login ignored", "Dec  3 14:02:16 web1 sshd[814]: Accepted publickey for deploy from 198.51.100.4 port 50000 ssh2",
-			false, "", "", ""},
+		{"accepted login is a trusted login", "Dec  3 14:02:16 web1 sshd[814]: Accepted publickey for deploy from 198.51.100.4 port 50000 ssh2: ED25519 SHA256:abc",
+			true, "198.51.100.4", event.KindLoginOK, ""},
+		{"accepted password", "Dec  3 14:02:16 web1 sshd-session[814]: Accepted password for root from 2001:db8::5 port 50000 ssh2",
+			true, "2001:db8::5", event.KindLoginOK, ""},
 		{"other process ignored", "Dec  3 14:02:16 web1 CRON[1]: Invalid user admin from 45.135.232.10 port 1",
 			false, "", "", ""},
 		{"empty username", "Dec  3 14:02:11 web1 sshd[812]: Invalid user  from 45.135.232.10 port 51234",
@@ -71,7 +73,8 @@ func TestParseSSHLine(t *testing.T) {
 			if ev.IP.String() != tt.ip || ev.Kind != tt.kind || ev.Username != tt.user {
 				t.Fatalf("got ip=%s kind=%s user=%q, want ip=%s kind=%s user=%q", ev.IP, ev.Kind, ev.Username, tt.ip, tt.kind, tt.user)
 			}
-			if ev.Source != event.SourceSSH || len(ev.Categories) == 0 {
+			// Logins are never counted, so they carry no categories.
+			if ev.Source != event.SourceSSH || (len(ev.Categories) == 0) != (ev.Kind == event.KindLoginOK) {
 				t.Fatalf("bad source/categories: %+v", ev)
 			}
 		})
@@ -311,5 +314,12 @@ func TestHoneypotCategories(t *testing.T) {
 	}
 	if fmt.Sprint(p.Categories) != "[14 23]" {
 		t.Errorf("port config modified: %v", p.Categories)
+	}
+}
+
+func TestLoginEventIsNeverCounted(t *testing.T) {
+	ev, ok := ParseSSHLine("Dec  3 14:02:16 web1 sshd[814]: Accepted publickey for deploy from 198.51.100.4 port 50000 ssh2", sshCfg())
+	if !ok || ev.Rule != "" || len(ev.Categories) != 0 || ev.Username != "" {
+		t.Fatalf("login event = %+v", ev)
 	}
 }

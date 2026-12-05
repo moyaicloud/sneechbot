@@ -40,6 +40,8 @@ type App struct {
 	processed atomic.Uint64
 	ignored   atomic.Uint64
 	tracked   atomic.Int64
+
+	allow allowCache // addresses never reported: trusted logins, manual ignores
 }
 
 // New opens the database and builds every component.
@@ -100,6 +102,10 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		},
 	}
 	a.Reporter.Init()
+	if err := a.loadAllowlist(context.Background()); err != nil {
+		st.Close()
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -295,7 +301,7 @@ func (a *App) replay(ctx context.Context, source string, window time.Duration,
 	queued := 0
 	for _, r := range rows {
 		ip, err := netip.ParseAddr(r.IP)
-		if err != nil || a.Detector.IsIgnored(ip) {
+		if err != nil || a.Detector.IsIgnored(ip) || a.allow.allowed(ip, a.Now()) {
 			continue
 		}
 		ev, ok := build(r, ip)
@@ -370,7 +376,11 @@ func (a *App) Handle(ctx context.Context, ev event.Event) { a.HandleBatch(ctx, [
 func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
 	keep := evs[:0:0]
 	for _, ev := range evs {
-		if a.Detector.IsIgnored(ev.IP) {
+		if ev.Kind == event.KindLoginOK {
+			a.trustLogin(ctx, ev)
+			continue
+		}
+		if a.Detector.IsIgnored(ev.IP) || a.allow.allowed(ev.IP, ev.Time) {
 			a.ignored.Add(1)
 			continue
 		}
@@ -406,6 +416,14 @@ func (a *App) maintenance(ctx context.Context) error {
 		ev, rep, err := a.Store.Prune(ctx,
 			now.AddDate(0, 0, -a.Cfg.Storage.RetentionDays),
 			now.AddDate(0, 0, -a.Cfg.Storage.ReportRetentionDays))
+		if err == nil {
+			var n int64
+			n, err = a.Store.PruneAllowlist(ctx, now)
+			if n > 0 {
+				a.Log.Info("trust expired", "addresses", n)
+				err = a.loadAllowlist(ctx)
+			}
+		}
 		if u := a.Cfg.Sources.UFW; err == nil && u.Enabled {
 			var n int64
 			n, err = a.Store.PruneSourceEvents(ctx, event.SourceUFW, now.AddDate(0, 0, -u.RetentionDays))

@@ -25,6 +25,9 @@ const (
 	StatusSkipped = "skipped"
 	StatusFailed  = "failed"
 	StatusExpired = "expired"
+	// StatusCancelled: the address turned out to be trusted (it logged in),
+	// or the owner cancelled the report on the dashboard.
+	StatusCancelled = "cancelled"
 )
 
 var migrations = []string{
@@ -92,6 +95,18 @@ var migrations = []string{
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);`,
+
+	// 2: addresses never to report (successful logins, manual ignores), and
+	// "send now" for queued reports.
+	`CREATE TABLE allowlist (
+		ip         TEXT PRIMARY KEY,
+		reason     TEXT    NOT NULL,
+		note       TEXT    NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL DEFAULT 0
+	);
+	ALTER TABLE reports ADD COLUMN send_now INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store wraps the SQLite database.
@@ -339,6 +354,8 @@ type Report struct {
 	Error      string    `json:"error,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	SentAt     time.Time `json:"sent_at,omitzero"`
+	// SendNow: the owner asked for it to be sent without waiting for quiet.
+	SendNow bool `json:"send_now,omitempty"`
 }
 
 // When is the time the report was sent, or created if it was never sent.
@@ -350,7 +367,7 @@ func (r Report) When() time.Time {
 }
 
 const reportCols = `r.id, r.ip, r.status, r.categories, r.sources, r.comment, r.first_seen, r.last_seen,
-	r.event_count, r.due_at, r.retries, r.api_score, r.error, r.created_at, r.sent_at`
+	r.event_count, r.due_at, r.retries, r.api_score, r.error, r.created_at, r.sent_at, r.send_now`
 
 type scanner interface{ Scan(...any) error }
 
@@ -359,8 +376,9 @@ func scanReport(sc scanner, extra ...any) (Report, error) {
 	var cats, srcs string
 	var first, last, due, created int64
 	var score, sent sql.NullInt64
+	var sendNow int
 	dest := []any{&r.ID, &r.IP, &r.Status, &cats, &srcs, &r.Comment, &first, &last,
-		&r.EventCount, &due, &r.Retries, &score, &r.Error, &created, &sent}
+		&r.EventCount, &due, &r.Retries, &score, &r.Error, &created, &sent, &sendNow}
 	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		return r, err
 	}
@@ -368,6 +386,7 @@ func scanReport(sc scanner, extra ...any) (Report, error) {
 	r.Sources = splitList(srcs)
 	r.FirstSeen, r.LastSeen, r.DueAt, r.CreatedAt = fromUnix(first), fromUnix(last), fromUnix(due), fromUnix(created)
 	r.SentAt = fromNull(sent)
+	r.SendNow = sendNow != 0
 	if score.Valid {
 		v := int(score.Int64)
 		r.APIScore = &v

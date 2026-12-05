@@ -47,6 +47,14 @@ ignore: []
 #  - 198.51.100.0/24
 #  - 2001:db8:1234::/48
 
+# Never report yourself: an address that logs in successfully (SSH, mail)
+# is trusted for `duration` after each login. Its queued report is cancelled
+# and its later failures are ignored. Successful logins are listed on the
+# dashboard, so an address you don't recognise stands out.
+trust:
+  successful_logins: true
+  duration: 720h             # 30 days
+
 sources:
   ssh:
     enabled: true

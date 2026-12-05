@@ -142,3 +142,65 @@ func TestUFWScanSurvivesRestart(t *testing.T) {
 		t.Fatalf("pending = %v, want only the scanner with category 14", got)
 	}
 }
+
+// Mistyping your own password a few times queues a report; logging in then
+// cancels it and trusts the address, so later failures are ignored.
+func TestSuccessfulLoginTrustsAddress(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	home := netip.MustParseAddr("45.135.232.30")
+	fail := func(at time.Duration) event.Event {
+		return event.Event{Time: now.Add(at), IP: home, Source: event.SourceSSH, Kind: event.KindAuthFail,
+			Rule: event.RuleSSHAuth, Categories: []int{18, 22}}
+	}
+	var evs []event.Event
+	for i := 0; i < 5; i++ {
+		evs = append(evs, fail(time.Duration(i)*time.Second))
+	}
+	a.HandleBatch(ctx, evs)
+	if _, ok := pendingIPs(t, a)[home.String()]; !ok {
+		t.Fatal("5 failures did not queue a report")
+	}
+	a.HandleBatch(ctx, []event.Event{{Time: now.Add(10 * time.Second), IP: home, Source: event.SourceSSH, Kind: event.KindLoginOK}})
+	if _, ok := pendingIPs(t, a)[home.String()]; ok {
+		t.Fatal("the report survived a successful login")
+	}
+	reps, _ := a.Store.ReportsForIP(ctx, home.String())
+	if len(reps) != 1 || reps[0].Status != store.StatusCancelled {
+		t.Fatalf("report = %+v", reps)
+	}
+	e, _ := a.Store.AllowlistGet(ctx, home.String(), now)
+	if e == nil || e.Reason != "login:ssh" || e.ExpiresAt.Before(now.Add(29*24*time.Hour)) {
+		t.Fatalf("allowlist entry = %+v", e)
+	}
+	// Later failures from the trusted address are ignored entirely.
+	var later []event.Event
+	for i := 0; i < 10; i++ {
+		later = append(later, fail(time.Minute+time.Duration(i)*time.Second))
+	}
+	a.HandleBatch(ctx, later)
+	if _, ok := pendingIPs(t, a)[home.String()]; ok {
+		t.Fatal("a trusted address was queued again")
+	}
+	// The trust survives a restart: a fresh App loads it from the database.
+	a2, err := New(a.Cfg, a.Log, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a2.Close()
+	if !a2.allow.allowed(home, now) {
+		t.Fatal("trust lost on restart")
+	}
+}
+
+func TestLoginTrustCanBeTurnedOff(t *testing.T) {
+	a := newTestApp(t)
+	a.Cfg.Trust.SuccessfulLogins = false
+	ctx := context.Background()
+	ip := netip.MustParseAddr("45.135.232.31")
+	a.HandleBatch(ctx, []event.Event{{Time: time.Now(), IP: ip, Source: event.SourceSSH, Kind: event.KindLoginOK}})
+	if e, _ := a.Store.AllowlistGet(ctx, ip.String(), time.Now()); e != nil {
+		t.Fatalf("trusted with trust.successful_logins off: %+v", e)
+	}
+}

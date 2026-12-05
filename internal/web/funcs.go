@@ -20,6 +20,7 @@ func (s *Server) funcs() template.FuncMap {
 		"comma":         commaAny,
 		"portLabel":     s.portLabel,
 		"eventPort":     s.eventPort,
+		"allowReason":   allowReason,
 		"ago":           func(t time.Time) string { return ago(t, s.d.Now()) },
 		"after":         func(t time.Time) bool { return t.After(s.d.Now()) },
 		"ts":            fmtTime,
@@ -187,7 +188,7 @@ func statusLevel(status string) string {
 		return "good"
 	case "dry_run", "pending":
 		return "info"
-	case "skipped":
+	case "skipped", "cancelled":
 		return "muted"
 	default:
 		return "critical"
@@ -228,6 +229,19 @@ func sourceSlot(src string) int {
 
 func (s *Server) portLabel(port int) string {
 	return sources.PortLabel(port, s.d.Cfg.Sources.Honeypot.Ports)
+}
+
+// allowReason describes why an address is on the allowlist.
+func allowReason(reason string) string {
+	switch reason {
+	case "manual":
+		return "ignored by you"
+	case "login:ssh":
+		return "SSH login"
+	case "login:mail":
+		return "mail login"
+	}
+	return reason
 }
 
 // eventPort labels an event's port: the decoy's name for the honeypot, the

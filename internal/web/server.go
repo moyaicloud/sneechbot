@@ -281,6 +281,10 @@ type overviewPage struct {
 	NoAPIKey  bool
 	// QuietText and MaxWaitText describe when queued reports are sent.
 	QuietText, MaxWaitText string
+	// Logins are recently trusted addresses (successful logins).
+	TrustOn   bool
+	TrustText string
+	Logins    []store.AllowEntry
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -289,9 +293,17 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	p := overviewPage{layout: s.base(r, "Overview", "overview"), Series: SeriesOrder,
 		NoAPIKey:    s.d.Cfg.AbuseIPDB.APIKey == "",
 		QuietText:   windowText(s.d.Cfg.AbuseIPDB.QuietPeriod.D()),
-		MaxWaitText: windowText(s.d.Cfg.AbuseIPDB.MaxWait.D())}
+		MaxWaitText: windowText(s.d.Cfg.AbuseIPDB.MaxWait.D()),
+		TrustOn:     s.d.Cfg.Trust.SuccessfulLogins,
+		TrustText:   windowText(s.d.Cfg.Trust.Duration.D())}
 	since := now.Add(-30 * 24 * time.Hour)
 	var err error
+	if p.TrustOn {
+		if p.Logins, err = s.d.Store.AllowlistList(ctx, now, store.AllowLogin, 8); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+	}
 	if p.O, err = s.d.Store.Overview(ctx, now); err == nil {
 		if p.Daily, err = s.d.Store.DailyReports(ctx, now, 30); err == nil {
 			if p.Hourly, err = s.d.Store.HourlyEvents(ctx, now, 24); err == nil {
@@ -453,7 +465,7 @@ func (s *Server) ips(w http.ResponseWriter, r *http.Request) {
 }
 
 var allStatuses = []string{store.StatusPending, store.StatusSent, store.StatusDryRun,
-	store.StatusSkipped, store.StatusFailed, store.StatusExpired}
+	store.StatusSkipped, store.StatusFailed, store.StatusExpired, store.StatusCancelled}
 
 func oneOf(v string, allowed []string) string {
 	for _, a := range allowed {
@@ -499,6 +511,9 @@ type ipPage struct {
 	Reports []store.Report
 	Events  []store.EventRow
 	Wait    *waitInfo // set while a report is pending
+	// Allowed is set when the address is never reported: it logged in
+	// successfully, or the owner ignored it.
+	Allowed *store.AllowEntry
 	// Rules explains, for each source this address was seen on, what it
 	// takes to be reported. Shown when it has not been reported.
 	Rules []string
@@ -561,11 +576,15 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 {
+	if p.Allowed, err = s.d.Store.AllowlistGet(ctx, ip, s.d.Now()); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 && p.Allowed == nil {
 		s.fail(w, r, http.StatusNotFound, "sneechbot has not seen "+ip+".")
 		return
 	}
-	if len(p.Reports) == 0 {
+	if len(p.Reports) == 0 && p.Allowed == nil {
 		p.Rules = reportRules(s.d.Cfg, p.Events)
 	}
 	for _, rep := range p.Reports {

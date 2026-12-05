@@ -1,0 +1,115 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// A database created before migration 2 upgrades in place and keeps its data.
+func TestMigrateFromVersion1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, migrations[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO reports(ip, status, categories, sources, first_seen, last_seen, due_at, created_at)
+		VALUES('45.135.232.10', 'pending', '18,22', 'ssh', 1, 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	reps, err := s.ReportsForIP(ctx, "45.135.232.10")
+	if err != nil || len(reps) != 1 || reps[0].SendNow {
+		t.Fatalf("reports after migration = %+v, %v", reps, err)
+	}
+	if err := s.AllowlistUpsert(ctx, AllowEntry{IP: "198.51.100.7", Reason: AllowManual, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAllowlistRules(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	ip := "198.51.100.7"
+	login := func(at time.Time) {
+		t.Helper()
+		if err := s.AllowlistUpsert(ctx, AllowEntry{IP: ip, Reason: "login:ssh", UpdatedAt: at, ExpiresAt: at.Add(30 * 24 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login(now)
+	e, _ := s.AllowlistGet(ctx, ip, now)
+	if e == nil || e.Reason != "login:ssh" || !e.ExpiresAt.Equal(now.Add(30*24*time.Hour)) {
+		t.Fatalf("after login: %+v", e)
+	}
+	// A later login extends it.
+	login(now.Add(24 * time.Hour))
+	if e, _ = s.AllowlistGet(ctx, ip, now); !e.ExpiresAt.Equal(now.Add(31 * 24 * time.Hour)) {
+		t.Fatalf("not extended: %+v", e)
+	}
+	// It lapses after the expiry.
+	if e, _ = s.AllowlistGet(ctx, ip, now.Add(32*24*time.Hour)); e != nil {
+		t.Fatalf("still active after expiry: %+v", e)
+	}
+	// A manual ignore makes it permanent, and a later login doesn't undo that.
+	_ = s.AllowlistUpsert(ctx, AllowEntry{IP: ip, Reason: AllowManual, Note: "my office", UpdatedAt: now})
+	login(now.Add(48 * time.Hour))
+	e, _ = s.AllowlistGet(ctx, ip, now.Add(400*24*time.Hour))
+	if e == nil || !e.Manual() || !e.ExpiresAt.IsZero() || e.Note != "my office" {
+		t.Fatalf("manual entry changed by a login: %+v", e)
+	}
+	list, _ := s.AllowlistList(ctx, now, "login:", 10)
+	if len(list) != 0 {
+		t.Fatalf("manual entry listed as a login: %+v", list)
+	}
+	if err := s.AllowlistRemove(ctx, ip); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ = s.AllowlistGet(ctx, ip, now); e != nil {
+		t.Fatal("removed entry still active")
+	}
+}
+
+func TestCancelAndSendNow(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	_, _ = s.UpsertPending(ctx, "45.135.232.10", []int{18}, "ssh", now, now.Add(6*time.Hour))
+	reps, _ := s.ReportsForIP(ctx, "45.135.232.10")
+	ip, err := s.SendNow(ctx, reps[0].ID, now)
+	if err != nil || ip != "45.135.232.10" {
+		t.Fatalf("send now: %q %v", ip, err)
+	}
+	due, _ := s.DuePending(ctx, now, 10)
+	if len(due) != 1 || !due[0].SendNow {
+		t.Fatalf("not due now with send_now: %+v", due)
+	}
+	ok, err := s.CancelPending(ctx, "45.135.232.10", "address logged in successfully")
+	if err != nil || !ok {
+		t.Fatalf("cancel: %v %v", ok, err)
+	}
+	reps, _ = s.ReportsForIP(ctx, "45.135.232.10")
+	if reps[0].Status != StatusCancelled || reps[0].Error != "address logged in successfully" {
+		t.Fatalf("after cancel: %+v", reps[0])
+	}
+	if ok, _ := s.CancelReport(ctx, reps[0].ID, "x"); ok {
+		t.Fatal("cancelled a report that was not pending")
+	}
+	if ip, _ := s.SendNow(ctx, reps[0].ID, now); ip != "" {
+		t.Fatal("send-now on a cancelled report")
+	}
+}

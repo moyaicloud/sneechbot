@@ -233,6 +233,26 @@ func TestCloudflareExposureBanner(t *testing.T) {
 	}
 }
 
+func TestTrustedLoginsOnDashboard(t *testing.T) {
+	s, st := newServer(t, "")
+	ctx := context.Background()
+	_ = st.AllowlistUpsert(ctx, store.AllowEntry{IP: "45.135.232.70", Reason: "login:ssh", UpdatedAt: now.Add(-time.Hour),
+		ExpiresAt: now.Add(29 * 24 * time.Hour)})
+	_ = st.AllowlistUpsert(ctx, store.AllowEntry{IP: "45.135.232.71", Reason: "manual", Note: "office VPN", UpdatedAt: now})
+	_, body := get(t, s, "/")
+	if !strings.Contains(body, "Recent successful logins") || !strings.Contains(body, "45.135.232.70") || strings.Contains(body, "45.135.232.71") {
+		t.Error("overview login card wrong")
+	}
+	res, body := get(t, s, "/ip/45.135.232.70") // no events, only the trust
+	if res.StatusCode != 200 || !strings.Contains(body, "It logged in successfully (SSH login)") {
+		t.Errorf("trusted ip page: %d", res.StatusCode)
+	}
+	_, body = get(t, s, "/ip/45.135.232.71")
+	if !strings.Contains(body, "You chose to ignore this address (office VPN)") {
+		t.Error("manual ignore not shown")
+	}
+}
+
 func TestWindowText(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		24 * time.Hour: "24 hours", time.Hour: "1 hour", 10 * time.Minute: "10 minutes",

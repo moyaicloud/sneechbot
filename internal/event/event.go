@@ -28,6 +28,7 @@ const (
 	KindProbe       = "probe"         // honeypot connection that sent data
 	KindLogin       = "login_attempt" // credentials typed at a honeypot login prompt
 	KindBlocked     = "blocked"       // new connection attempt blocked by the firewall
+	KindLoginOK     = "login_ok"      // successful login: the address is trusted, not reported
 )
 
 // Rules group events for threshold counting in the detector.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
@@ -50,9 +51,10 @@ type window struct {
 	fired bool
 }
 
-// Detector counts events per address and rule. It is not safe for concurrent
-// use; the pipeline feeds it from a single goroutine.
+// Detector counts events per address and rule. It is safe for concurrent
+// use: the pipeline feeds it, and dashboard actions can make it forget.
 type Detector struct {
+	mu           sync.Mutex
 	rules        map[string]Rule
 	ignore       []netip.Prefix
 	allowPrivate bool
@@ -124,6 +126,8 @@ func (d *Detector) IsIgnored(ip netip.Addr) bool {
 // Observe counts ev and returns a trigger the first time its rule's threshold
 // is reached within the window. The caller must check IsIgnored first.
 func (d *Detector) Observe(ev event.Event) *Trigger {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if ev.Time.Sub(d.lastSweep) > time.Minute {
 		d.sweep(ev.Time)
 	}
@@ -183,7 +187,23 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 }
 
 // Tracked returns how many (address, rule) windows are held in memory.
-func (d *Detector) Tracked() int { return len(d.state) }
+func (d *Detector) Tracked() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.state)
+}
+
+// Forget drops everything counted for ip, for example once it is trusted.
+func (d *Detector) Forget(ip netip.Addr) {
+	ip = ip.Unmap()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k := range d.state {
+		if k.ip == ip {
+			delete(d.state, k)
+		}
+	}
+}
 
 // evictStale makes room when the table is full: it drops addresses seen
 // only once, over an hour ago, that never reached a threshold. A busy

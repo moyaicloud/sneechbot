@@ -2,6 +2,13 @@
 <h1 class="page-title"><span class="mono">{{.IP}}</span>
   {{with .Info}}{{if .CountryCode}}<span class="sub"><span class="flag" aria-hidden="true">{{flag .CountryCode}}</span> {{country .CountryCode}}</span>{{end}}{{end}}
 </h1>
+{{with .Allowed}}
+<div class="banner banner-info" role="status">
+  <strong>Never reported.</strong>
+  {{if .Manual}}You chose to ignore this address{{with .Note}} ({{.}}){{end}}, {{ago .CreatedAt}}.
+  {{else}}It logged in successfully ({{allowReason .Reason}}) {{ago .UpdatedAt}}, so it is trusted until <span title="{{ts .ExpiresAt}}">{{ts .ExpiresAt}}</span>. Each new login extends that.{{end}}
+</div>
+{{end}}
 <p class="actions"><a href="https://www.abuseipdb.com/check/{{.IP}}" target="_blank" rel="noopener noreferrer">View on AbuseIPDB ↗</a> · <a href="/ips">← All reported IPs</a></p>
 
 <div class="grid-2">

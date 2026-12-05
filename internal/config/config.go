@@ -44,6 +44,7 @@ type Config struct {
 	LogLevel  string    `yaml:"log_level"`
 	AbuseIPDB AbuseIPDB `yaml:"abuseipdb"`
 	Ignore    []string  `yaml:"ignore"`
+	Trust     Trust     `yaml:"trust"`
 	Sources   Sources   `yaml:"sources"`
 	Web       Web       `yaml:"web"`
 	Storage   Storage   `yaml:"storage"`
@@ -76,6 +77,16 @@ type AbuseIPDB struct {
 	CheckMaxAgeDays  int      `yaml:"check_max_age_days"`
 	CommentSuffix    string   `yaml:"comment_suffix"`
 	Redact           []string `yaml:"redact"`
+}
+
+// Trust decides which addresses sneechbot trusts by itself.
+type Trust struct {
+	// SuccessfulLogins: an address that logs in successfully (SSH, mail) is
+	// never reported, and its queued report is cancelled. Protects against
+	// reporting yourself after a few mistyped passwords.
+	SuccessfulLogins bool `yaml:"successful_logins"`
+	// Duration: how long the trust lasts after the last login.
+	Duration Duration `yaml:"duration"`
 }
 
 // Sources groups all detection sources.
@@ -207,6 +218,7 @@ func Default() *Config {
 			CheckMaxAgeDays:  90,
 			CommentSuffix:    "Automatically reported by sneechbot.",
 		},
+		Trust: Trust{SuccessfulLogins: true, Duration: Duration(30 * 24 * time.Hour)},
 		Sources: Sources{
 			SSH: SSH{
 				Enabled:          true,
@@ -439,6 +451,10 @@ func (c *Config) Validate() error {
 			checkCats(add, "sources.fail2ban.jails."+jail, cats)
 		}
 		checkCats(add, "sources.fail2ban.default_categories", f.DefaultCategories)
+	}
+
+	if d := c.Trust.Duration.D(); c.Trust.SuccessfulLogins && (d < time.Hour || d > 365*24*time.Hour) {
+		add("trust.duration must be between 1h and 8760h (365 days)")
 	}
 
 	u := &c.Sources.UFW

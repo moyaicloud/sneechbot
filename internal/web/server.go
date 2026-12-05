@@ -551,6 +551,9 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 	if seen[event.SourceFail2ban] && src.Fail2ban.Enabled {
 		out = append(out, "fail2ban: every ban.")
 	}
+	if ml := src.Mail; seen[event.SourceMail] && ml.Enabled {
+		out = append(out, fmt.Sprintf("Mail server: %d failed logins within %s.", ml.Threshold, windowText(ml.Window.D())))
+	}
 	if wb := src.Webserver; seen[event.SourceWeb] && wb.Enabled {
 		out = append(out, fmt.Sprintf("Web server: one exploit attempt, or %d different sensitive paths probed and refused by your server, within %s.",
 			wb.ProbeThreshold, windowText(wb.Window.D())))

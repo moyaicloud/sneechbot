@@ -96,6 +96,20 @@ type Sources struct {
 	Honeypot  Honeypot  `yaml:"honeypot"`
 	UFW       UFW       `yaml:"ufw"`
 	Webserver Webserver `yaml:"webserver"`
+	Mail      Mail      `yaml:"mail"`
+}
+
+// Mail configures the mail server source (Postfix SASL, Dovecot): failed
+// logins count like SSH; a successful login trusts the address.
+type Mail struct {
+	Enabled    bool     `yaml:"enabled"`
+	Mode       string   `yaml:"mode"` // file | journald
+	Path       string   `yaml:"path"`
+	Journalctl string   `yaml:"journalctl"`
+	FromStart  bool     `yaml:"from_start"`
+	Threshold  int      `yaml:"threshold"`
+	Window     Duration `yaml:"window"`
+	Categories []int    `yaml:"categories"`
 }
 
 // Webserver configures the web server log source (nginx, Apache): exploit
@@ -286,6 +300,15 @@ func Default() *Config {
 				IncludeUDP:    true,
 				RetentionDays: 14,
 				LogPrefixes:   []string{"[UFW BLOCK]"},
+			},
+			Mail: Mail{
+				Enabled:    false,
+				Mode:       "file",
+				Path:       "/var/log/mail.log",
+				Journalctl: "journalctl",
+				Threshold:  5,
+				Window:     Duration(10 * time.Minute),
+				Categories: []int{18}, // Brute-Force
 			},
 			Webserver: Webserver{
 				Enabled:         false,
@@ -526,6 +549,28 @@ func (c *Config) Validate() error {
 			}
 		}
 		checkCats(add, "sources.ufw.categories", u.Categories)
+	}
+
+	if ml := &c.Sources.Mail; ml.Enabled {
+		switch ml.Mode {
+		case "file":
+			if ml.Path == "" {
+				add("sources.mail.path is required in file mode")
+			}
+		case "journald":
+			if ml.Journalctl == "" {
+				add("sources.mail.journalctl is required in journald mode")
+			}
+		default:
+			add("sources.mail.mode must be file or journald")
+		}
+		if ml.Threshold < 2 {
+			add("sources.mail.threshold must be at least 2")
+		}
+		if ml.Window.D() < time.Second {
+			add("sources.mail.window must be at least 1s")
+		}
+		checkCats(add, "sources.mail.categories", ml.Categories)
 	}
 
 	if wb := &c.Sources.Webserver; wb.Enabled {

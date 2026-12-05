@@ -305,3 +305,47 @@ func TestWebRules(t *testing.T) {
 		t.Fatalf("pending = %v", got)
 	}
 }
+
+// A mail user who mistypes their password and then logs in is trusted,
+// exactly like SSH.
+func TestMailLoginTrusts(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	ip := netip.MustParseAddr("45.135.232.90")
+	var evs []event.Event
+	for i := 0; i < 5; i++ {
+		evs = append(evs, event.Event{Time: now.Add(time.Duration(i) * time.Second), IP: ip, Source: event.SourceMail,
+			Kind: event.KindAuthFail, Rule: event.RuleMail, Detail: "imap", Categories: []int{18}})
+	}
+	a.HandleBatch(ctx, evs)
+	if _, ok := pendingIPs(t, a)[ip.String()]; !ok {
+		t.Fatal("5 failed mail logins were not queued")
+	}
+	a.HandleBatch(ctx, []event.Event{{Time: now.Add(time.Minute), IP: ip, Source: event.SourceMail, Kind: event.KindLoginOK, Detail: "imap"}})
+	if _, ok := pendingIPs(t, a)[ip.String()]; ok {
+		t.Fatal("report kept after a successful mail login")
+	}
+	if e, _ := a.Store.AllowlistGet(ctx, ip.String(), now); e == nil || e.Reason != "login:mail" {
+		t.Fatalf("allowlist = %+v", e)
+	}
+}
+
+// Failures and the successful login in one batch, as when a log is read in
+// one go: the address is trusted and nothing is queued.
+func TestLoginInSameBatchAsFailures(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	ip := netip.MustParseAddr("45.135.232.91")
+	var evs []event.Event
+	for i := 0; i < 5; i++ {
+		evs = append(evs, event.Event{Time: now.Add(time.Duration(i) * time.Second), IP: ip, Source: event.SourceMail,
+			Kind: event.KindAuthFail, Rule: event.RuleMail, Detail: "imap", Categories: []int{18}})
+	}
+	evs = append(evs, event.Event{Time: now.Add(10 * time.Second), IP: ip, Source: event.SourceMail, Kind: event.KindLoginOK})
+	a.HandleBatch(ctx, evs)
+	if _, ok := pendingIPs(t, a)[ip.String()]; ok {
+		t.Fatal("reported although it logged in successfully in the same batch")
+	}
+}

@@ -266,3 +266,17 @@ func TestBuildCommentWeb(t *testing.T) {
 		t.Fatalf("comment:\n got %s\nwant …%s", got, want)
 	}
 }
+
+func TestBuildCommentMail(t *testing.T) {
+	var evs []store.EventRow
+	for i := 0; i < 30; i++ {
+		evs = append(evs, row("mail", "auth_fail", i*240, func(r *store.EventRow) { r.Detail = "smtp" }))
+	}
+	for i := 0; i < 7; i++ {
+		evs = append(evs, row("mail", "auth_fail", i*60, func(r *store.EventRow) { r.Detail = "imap" }))
+	}
+	got := BuildComment(evs, CommentOptions{})
+	if !strings.Contains(got, "Mail login brute-force: 37 failed logins over 1h 56m (about 19 an hour); SMTP 30, IMAP 7.") {
+		t.Fatalf("comment = %s", got)
+	}
+}

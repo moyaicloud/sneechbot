@@ -64,6 +64,10 @@ type Evidence struct {
 	bans  int
 	jails orderedSet
 
+	mail                int        // failed mail logins
+	mailFirst, mailLast time.Time  //
+	mailProto           countedSet // per protocol
+
 	web         int        // malicious requests in web server logs
 	webProbes   countedSet // sensitive paths probed
 	webExploits countedSet // exploit attempts, by kind
@@ -122,6 +126,10 @@ func (e *Evidence) Add(r store.EventRow) {
 	case event.SourceFail2ban:
 		e.bans++
 		e.jails.add(e.red(r.Detail))
+	case event.SourceMail:
+		e.mail++
+		span(&e.mailFirst, &e.mailLast, r.Time)
+		e.mailProto.add(mailProtocol(r.Detail))
 	case event.SourceWeb:
 		e.web++
 		sig := websig.Classify(websig.ParseDetail(r.Detail))
@@ -209,6 +217,17 @@ func (e *Evidence) Comment() string {
 	}
 	if e.hp > 0 {
 		parts = append(parts, e.honeypot())
+	}
+	if e.mail > 0 {
+		s := "Mail login brute-force: " + plural(e.mail, "failed login") + rate(e.mail, e.mailFirst, e.mailLast)
+		if len(e.mailProto.items) > 0 {
+			var by []string
+			for _, p := range e.mailProto.items {
+				by = append(by, fmt.Sprintf("%s %s", p, commas(e.mailProto.n[p])))
+			}
+			s += "; " + strings.Join(by, ", ")
+		}
+		parts = append(parts, s+".")
 	}
 	if e.web > 0 {
 		s := "Web: " + plural(e.web, "malicious request")
@@ -519,6 +538,19 @@ func plural(n int, noun string) string {
 		return "1 " + noun
 	}
 	return commas(n) + " " + noun + "s"
+}
+
+// mailProtocol names a mail protocol for a report.
+func mailProtocol(p string) string {
+	switch p {
+	case "smtp":
+		return "SMTP"
+	case "submission":
+		return "SMTP submission"
+	case "managesieve":
+		return "ManageSieve"
+	}
+	return strings.ToUpper(p)
 }
 
 // Ranks of a kept honeypot payload.

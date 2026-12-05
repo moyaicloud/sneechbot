@@ -70,7 +70,8 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		event.RuleFail2ban: {Threshold: 1, Window: time.Hour},
 		event.RuleHoneypot: HoneypotRule(&src.Honeypot),
 		// Firewall: distinct blocked ports only; repeats on one port never fire.
-		event.RuleUFW: {Window: src.UFW.Window.D(), MinPorts: src.UFW.MinPorts},
+		event.RuleUFW:  {Window: src.UFW.Window.D(), MinPorts: src.UFW.MinPorts},
+		event.RuleMail: {Threshold: src.Mail.Threshold, Window: src.Mail.Window.D()},
 		// Web: an exploit counts on its own; probes from distinct refused paths.
 		event.RuleWeb: {Window: src.Webserver.Window.D(), MinPorts: src.Webserver.ProbeThreshold, Noun: "paths",
 			InstantKinds: []string{event.KindExploit}},
@@ -197,6 +198,12 @@ func (a *App) Run(ctx context.Context) error {
 			}
 		}
 		start("ufw", u.Run)
+	}
+	if src.Mail.Enabled {
+		a.Health.Set(event.SourceMail, false, "starting")
+		m := &sources.Mail{Cfg: &src.Mail, Out: a.Events, Health: a.Health, Offsets: a.Store,
+			Logger: a.Log.With("source", "mail"), Now: now}
+		start("mail", m.Run)
 	}
 	if src.Webserver.Enabled {
 		a.Health.Set(event.SourceWeb, false, "starting")
@@ -411,10 +418,17 @@ func (a *App) Handle(ctx context.Context, ev event.Event) { a.HandleBatch(ctx, [
 
 // HandleBatch filters, stores and counts a batch of events.
 func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
-	keep := evs[:0:0]
+	// Successful logins first: failures that arrive in the same batch as
+	// the login (a log read in one go, or a fast typo-then-success) must be
+	// dropped too, not counted after the trust.
 	for _, ev := range evs {
 		if ev.Kind == event.KindLoginOK {
 			a.trustLogin(ctx, ev)
+		}
+	}
+	keep := evs[:0:0]
+	for _, ev := range evs {
+		if ev.Kind == event.KindLoginOK {
 			continue
 		}
 		if a.Detector.IsIgnored(ev.IP) || a.allow.allowed(ev.IP, ev.Time) {

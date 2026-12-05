@@ -99,6 +99,18 @@ sources:
     log_prefixes: ["[UFW BLOCK]"]  # add your own iptables LOG / nftables `log prefix`
                                    # to read plain iptables/nftables (then read kern.log)
 
+  # Mail server logins (Postfix SMTP AUTH, Dovecot IMAP/POP3). Failed logins
+  # count like SSH. A successful login trusts the address (see trust:).
+  # Mail usernames are never kept: they are often real addresses.
+  mail:
+    enabled: false
+    mode: file                # file | journald (systemd install only)
+    path: /var/log/mail.log
+    from_start: false
+    threshold: 5              # failed logins ...
+    window: 10m               # ... within this window trigger a report
+    categories: [18]          # Brute-Force
+
   # Web server access logs (nginx, Apache; combined or common format).
   # An exploit attempt (Log4Shell, path traversal, command injection, router
   # exploits, attack tools such as sqlmap or nuclei ...) counts on its own.

@@ -17,6 +17,7 @@ const (
 	SourceHoneypot = "honeypot"
 	SourceUFW      = "ufw"
 	SourceWeb      = "web"
+	SourceMail     = "mail"
 )
 
 // Event kinds.
@@ -41,6 +42,7 @@ const (
 	RuleHoneypot = "honeypot"
 	RuleUFW      = "ufw_scan"
 	RuleWeb      = "web"
+	RuleMail     = "mail_auth"
 )
 
 // Event is one observation of suspicious activity from an address.

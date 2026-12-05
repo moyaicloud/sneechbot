@@ -14,6 +14,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/event"
 	"github.com/moyaicloud/sneechbot/internal/ports"
 	"github.com/moyaicloud/sneechbot/internal/store"
+	"github.com/moyaicloud/sneechbot/internal/websig"
 )
 
 // CommentOptions controls comment generation.
@@ -53,11 +54,12 @@ type Evidence struct {
 	scans   int
 	scanWhy orderedSet
 
-	hp        int
-	hpPorts   map[int]int
-	hpLogins  int
-	hpPayload map[int]string
-	hpLogin   map[int]bool
+	hp         int
+	hpPorts    map[int]int
+	hpLogins   int
+	hpPayload  map[int]string
+	hpRank     map[int]int // what the kept payload is: rankLogin, rankExploit or 0
+	hpExploits countedSet  // exploit attempts on HTTP decoys, by kind
 
 	bans  int
 	jails orderedSet
@@ -81,7 +83,7 @@ func NewEvidence(o CommentOptions) *Evidence {
 		users:     map[string]int{},
 		hpPorts:   map[int]int{},
 		hpPayload: map[int]string{},
-		hpLogin:   map[int]bool{},
+		hpRank:    map[int]int{},
 		fwPorts:   map[int]int{},
 		fwProto:   map[string]int{},
 	}
@@ -122,15 +124,22 @@ func (e *Evidence) Add(r store.EventRow) {
 	case event.SourceHoneypot:
 		e.hp++
 		e.hpPorts[r.Port]++
-		login := r.Kind == event.KindLogin
-		if login {
+		rank := 0
+		switch r.Kind {
+		case event.KindLogin:
 			e.hpLogins++
+			rank = rankLogin
+		case event.KindExploit:
+			rank = rankExploit
+			for _, l := range websig.Classify(websig.ParseDetail(r.Detail)).Labels {
+				e.hpExploits.add(l)
+			}
 		}
-		// Keep one payload per port, preferring a login attempt.
-		if _, ok := e.hpPayload[r.Port]; (!ok || login && !e.hpLogin[r.Port]) &&
+		// Keep one payload per port: a login attempt, else an exploit.
+		if _, ok := e.hpPayload[r.Port]; (!ok || rank > e.hpRank[r.Port]) &&
 			r.Detail != "" && !strings.HasPrefix(r.Detail, "connection dropped") {
 			e.hpPayload[r.Port] = e.red(r.Detail)
-			e.hpLogin[r.Port] = login
+			e.hpRank[r.Port] = rank
 		}
 	}
 }
@@ -267,14 +276,17 @@ func (e *Evidence) honeypot() string {
 	if e.hpLogins > 0 {
 		s += fmt.Sprintf(", including %s at a fake login prompt", plural(e.hpLogins, "login attempt"))
 	}
-	// Show up to two payloads, login attempts first.
+	if len(e.hpExploits.items) > 0 {
+		s += "; exploit attempts: " + e.hpExploits.join(4)
+	}
+	// Show up to two payloads: login attempts first, then exploits.
 	shown := 0
-	for _, wantLogin := range []bool{true, false} {
+	for _, want := range []int{rankLogin, rankExploit, 0} {
 		for _, p := range ports {
-			if pl, ok := e.hpPayload[p]; ok && e.hpLogin[p] == wantLogin && shown < 2 {
-				verb := "sent on"
-				if wantLogin {
-					verb = "login attempt on"
+			if pl, ok := e.hpPayload[p]; ok && e.hpRank[p] == want && shown < 2 {
+				verb := map[int]string{rankLogin: "login attempt on", rankExploit: "exploit attempt on"}[want]
+				if verb == "" {
+					verb = "sent on"
 				}
 				// Already escaped by sources.SanitizeText; %q would double it.
 				s += fmt.Sprintf("; %s %s: \"%s\"", verb, e.o.PortLabel(p), cut(pl, 80))
@@ -474,6 +486,47 @@ func plural(n int, noun string) string {
 		return "1 " + noun
 	}
 	return commas(n) + " " + noun + "s"
+}
+
+// Ranks of a kept honeypot payload.
+const (
+	rankExploit = 1
+	rankLogin   = 2
+)
+
+// countedSet counts strings in first-seen order.
+type countedSet struct {
+	items []string
+	n     map[string]int
+}
+
+func (c *countedSet) add(s string) {
+	if c.n == nil {
+		c.n = map[string]int{}
+	}
+	if c.n[s] == 0 {
+		c.items = append(c.items, s)
+	}
+	c.n[s]++
+}
+
+// join lists the most frequent first, up to max, with counts above one.
+func (c *countedSet) join(max int) string {
+	order := slices.Clone(c.items)
+	slices.SortStableFunc(order, func(a, b string) int { return cmp.Compare(c.n[b], c.n[a]) })
+	shown := order[:min(max, len(order))]
+	out := make([]string, len(shown))
+	for i, s := range shown {
+		out[i] = s
+		if c.n[s] > 1 {
+			out[i] += " (x" + commas(c.n[s]) + ")"
+		}
+	}
+	s := strings.Join(out, ", ")
+	if more := len(order) - len(shown); more > 0 {
+		s += fmt.Sprintf(" (+%d more)", more)
+	}
+	return s
 }
 
 type orderedSet struct {

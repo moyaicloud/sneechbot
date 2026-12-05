@@ -29,6 +29,7 @@ const (
 	KindLogin       = "login_attempt" // credentials typed at a honeypot login prompt
 	KindBlocked     = "blocked"       // new connection attempt blocked by the firewall
 	KindLoginOK     = "login_ok"      // successful login: the address is trusted, not reported
+	KindExploit     = "exploit"       // an exploit attempt or attack tool (web, HTTP decoy)
 )
 
 // Rules group events for threshold counting in the detector.
@@ -51,6 +52,9 @@ type Event struct {
 	Username   string // only set for KindInvalidUser
 	Detail     string // short, already-sanitised context (jail name, payload, reason)
 	Categories []int  // AbuseIPDB categories this event supports
+	// Key, when set, is what "distinct" counting counts instead of Port,
+	// e.g. the path of a web probe.
+	Key string
 }
 
 // Emit sends ev on ch without blocking. It reports false when the channel is

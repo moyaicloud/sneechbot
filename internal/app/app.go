@@ -114,8 +114,10 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 // login attempt. A single connection to one port never fires it.
 func HoneypotRule(h *config.Honeypot) detect.Rule {
 	r := detect.Rule{Threshold: h.MinConnections, Window: h.Window.D(), MinPorts: h.MinPorts}
+	// An exploit attempt on the HTTP decoy counts on its own.
+	r.InstantKinds = []string{event.KindExploit}
 	if h.ReportLoginAttempts {
-		r.InstantKinds = []string{event.KindLogin}
+		r.InstantKinds = append(r.InstantKinds, event.KindLogin)
 	}
 	return r
 }

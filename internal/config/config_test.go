@@ -22,7 +22,7 @@ func TestLoadDefaultsDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Sources.SSH.Threshold != 5 || len(c.Sources.Honeypot.Ports) != 3 || c.Web.Listen != "127.0.0.1:8080" {
+	if c.Sources.SSH.Threshold != 5 || len(c.Sources.Honeypot.Ports) != 4 || c.Web.Listen != "127.0.0.1:8080" {
 		t.Fatalf("defaults lost: %+v", c)
 	}
 }
@@ -71,7 +71,9 @@ func TestValidationErrors(t *testing.T) {
 		"quiet too long": "abuseipdb: {dry_run: true, quiet_period: 25h, max_wait: 48h}",
 		"one connection": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_connections: 1}}",
 		"min ports one":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 1}}",
-		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 4}}",
+		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 5}}",
+		"bad protocol":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 8088, protocol: ftp}]}}",
+		"http banner":    "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 8088, protocol: http, banner: x}]}}",
 		"one port, two":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}]}}",
 		"short window":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {window: 10s}}",
 	}
@@ -135,7 +137,7 @@ func TestWebPortEnv(t *testing.T) {
 		{"web: {listen: 'localhost:8080'}", "", "8181", "localhost:8181"},
 		{"", "127.0.0.2:7000", "", "127.0.0.2:7000"},
 		{"", "127.0.0.2:7000", "7001", "127.0.0.2:7001"}, // the port wins over the full address
-		{"web: {listen: '127.0.0.1:8088'}", "", "", "127.0.0.1:8088"},
+		{"web: {listen: '127.0.0.1:8089'}", "", "", "127.0.0.1:8089"},
 	} {
 		t.Setenv("SNEECHBOT_WEB_LISTEN", tc.listenEnv)
 		t.Setenv("SNEECHBOT_WEB_PORT", tc.portEnv)

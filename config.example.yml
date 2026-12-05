@@ -121,6 +121,13 @@ sources:
       - port: 5555
         name: adb
         categories: [14, 23]
+      # protocol: http answers like a web server (a plain 404) and records
+      # the request. An exploit attempt (Log4Shell, router exploits, path
+      # traversal, attack tools ...) counts on its own and adds 21 Web App Attack.
+      - port: 8088
+        name: http
+        protocol: http
+        categories: [14]         # Port Scan
       # - port: 23
       #   name: telnet
       #   banner: "\r\nlogin: "

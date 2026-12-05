@@ -176,6 +176,9 @@ type HoneypotPort struct {
 	Banner     string   `yaml:"banner"`
 	Prompts    []string `yaml:"prompts"`
 	Categories []int    `yaml:"categories"`
+	// Protocol "http" makes the port answer like a web server and record
+	// the request; exploit attempts then count on their own.
+	Protocol string `yaml:"protocol"`
 }
 
 // Web configures the dashboard.
@@ -270,6 +273,7 @@ func Default() *Config {
 					{Port: 2222, Name: "ssh", Banner: "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n", Categories: []int{14, 22}},
 					{Port: 2323, Name: "telnet", Banner: "\r\nlogin: ", Prompts: []string{"Password: "}, Categories: []int{14, 23}},
 					{Port: 5555, Name: "adb", Categories: []int{14, 23}},
+					{Port: 8088, Name: "http", Protocol: "http", Categories: []int{14}},
 				},
 				MinPorts:            2,
 				MinConnections:      3,
@@ -513,6 +517,15 @@ func (c *Config) Validate() error {
 			seen[p.Port] = true
 			if len(p.Categories) == 0 {
 				p.Categories = []int{14}
+			}
+			switch p.Protocol {
+			case "":
+			case "http":
+				if p.Banner != "" || len(p.Prompts) > 0 {
+					add("sources.honeypot.ports[%d]: banner and prompts are not used with protocol: http", i)
+				}
+			default:
+				add("sources.honeypot.ports[%d]: protocol must be empty or http", i)
 			}
 			checkCats(add, fmt.Sprintf("sources.honeypot.ports[%d].categories", i), p.Categories)
 		}

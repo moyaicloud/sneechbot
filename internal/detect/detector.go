@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -18,9 +19,12 @@ import (
 //   - events on MinPorts different ports (when MinPorts > 0);
 //   - one event whose Kind is listed in InstantKinds.
 type Rule struct {
-	Threshold    int
-	Window       time.Duration
-	MinPorts     int
+	Threshold int
+	Window    time.Duration
+	MinPorts  int
+	// Noun names what MinPorts counts in the trigger reason ("ports" if
+	// empty; "paths" for web probes).
+	Noun         string
 	InstantKinds []string
 }
 
@@ -46,7 +50,7 @@ type window struct {
 	start time.Time
 	last  time.Time
 	count int
-	ports []int // distinct ports, at most the rule's MinPorts
+	keys  []string // distinct ports or keys, at most the rule's MinPorts
 	cats  []int
 	fired bool
 }
@@ -150,8 +154,14 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 	}
 	w.count++
 	w.last = ev.Time
-	if r.MinPorts > 0 && ev.Port > 0 && len(w.ports) < r.MinPorts && !slices.Contains(w.ports, ev.Port) {
-		w.ports = append(w.ports, ev.Port)
+	if r.MinPorts > 0 && len(w.keys) < r.MinPorts {
+		k := ev.Key
+		if k == "" && ev.Port > 0 {
+			k = strconv.Itoa(ev.Port)
+		}
+		if k != "" && !slices.Contains(w.keys, k) {
+			w.keys = append(w.keys, k)
+		}
 	}
 	before := len(w.cats)
 	w.cats = abuseipdb.MergeCategories(w.cats, ev.Categories)
@@ -165,8 +175,12 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 		switch {
 		case slices.Contains(r.InstantKinds, ev.Kind):
 			reason = ev.Kind
-		case r.MinPorts > 0 && len(w.ports) >= r.MinPorts:
-			reason = fmt.Sprintf("%d ports", len(w.ports))
+		case r.MinPorts > 0 && len(w.keys) >= r.MinPorts:
+			noun := r.Noun
+			if noun == "" {
+				noun = "ports"
+			}
+			reason = fmt.Sprintf("%d %s", len(w.keys), noun)
 		case r.Threshold > 0 && w.count >= r.Threshold:
 			reason = fmt.Sprintf("%d events", w.count)
 		default:

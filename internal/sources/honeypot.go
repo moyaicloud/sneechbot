@@ -16,6 +16,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 	"github.com/moyaicloud/sneechbot/internal/config"
 	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/websig"
 )
 
 // Honeypot listens on decoy ports nobody legitimate has a reason to connect
@@ -99,6 +100,10 @@ func (h *Honeypot) handle(ctx context.Context, conn net.Conn, p config.HoneypotP
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 
+	if p.Protocol == "http" {
+		h.handleHTTP(conn, p, name)
+		return
+	}
 	if p.Banner != "" {
 		if _, err := conn.Write([]byte(p.Banner)); err != nil {
 			h.record(conn, p, name, event.KindConnect, "")
@@ -153,6 +158,70 @@ func (h *Honeypot) record(conn net.Conn, p config.HoneypotPort, name, kind, deta
 	h.Health.Set(name, true, "listening; connections arrive")
 	h.Health.Seen(name, ev.Time, !sent)
 	h.Health.Seen(event.SourceHoneypot, ev.Time, !sent)
+}
+
+// http404 is the HTTP decoy's only answer: a plain nginx-style 404.
+var http404 = func() string {
+	body := "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n" +
+		"<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+	return "HTTP/1.1 404 Not Found\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: " +
+		strconv.Itoa(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+}()
+
+// httpRequestLine is "METHOD target HTTP/x.y".
+var httpRequestLine = regexp.MustCompile(`^[A-Z]{3,10} \S+ HTTP/\d(?:\.\d)?$`)
+
+// handleHTTP answers like a web server and records the request. Exploit
+// attempts become "exploit" events, which count on their own.
+func (h *Honeypot) handleHTTP(conn net.Conn, p config.HoneypotPort, name string) {
+	buf := make([]byte, 0, h.Cfg.MaxPayload)
+	tmp := make([]byte, 512)
+	for len(buf) < h.Cfg.MaxPayload {
+		n, err := conn.Read(tmp)
+		if n > 0 {
+			buf = append(buf, tmp[:min(n, h.Cfg.MaxPayload-len(buf))]...)
+		}
+		if err != nil || bytes.Contains(buf, []byte("\r\n\r\n")) || bytes.Contains(buf, []byte("\n\n")) {
+			break
+		}
+	}
+	if len(buf) == 0 {
+		h.record(conn, p, name, event.KindConnect, "")
+		return
+	}
+	line, ua, ok := parseHTTPRequest(buf)
+	if !ok { // not HTTP, e.g. a TLS handshake or an SSH client
+		h.record(conn, p, name, event.KindProbe, SanitizeText(string(buf), 200))
+		return
+	}
+	_, _ = conn.Write([]byte(http404))
+	kind := event.KindProbe
+	if websig.Classify(strings.Fields(line)[1], ua).Kind == websig.Exploit {
+		kind = event.KindExploit
+	}
+	detail := line
+	if ua != "" {
+		detail += "\nUser-Agent: " + ua
+	}
+	h.record(conn, p, name, kind, SanitizeText(detail, 300))
+}
+
+// parseHTTPRequest returns the request line and User-Agent of an HTTP
+// request, or ok=false if buf does not start with one.
+func parseHTTPRequest(buf []byte) (line, userAgent string, ok bool) {
+	lines := strings.Split(strings.ReplaceAll(string(buf), "\r\n", "\n"), "\n")
+	if !httpRequestLine.MatchString(lines[0]) {
+		return "", "", false
+	}
+	for _, l := range lines[1:] {
+		if l == "" {
+			break
+		}
+		if k, v, found := strings.Cut(l, ":"); found && strings.EqualFold(strings.TrimSpace(k), "user-agent") {
+			userAgent = strings.TrimSpace(v)
+		}
+	}
+	return lines[0], userAgent, true
 }
 
 // loginName is what a username typed at a login prompt looks like. Probes
@@ -231,11 +300,17 @@ var loginCategories = []int{18} // Brute-Force
 // HoneypotCategories returns the categories for an event of kind on port p:
 // the port's own, plus Brute-Force for a login attempt.
 func HoneypotCategories(p config.HoneypotPort, kind string) []int {
-	if kind == event.KindLogin {
+	switch kind {
+	case event.KindLogin:
 		return abuseipdb.MergeCategories(p.Categories, loginCategories)
+	case event.KindExploit:
+		return abuseipdb.MergeCategories(p.Categories, exploitCategories)
 	}
 	return p.Categories
 }
+
+// exploitCategories are added when an HTTP decoy sees an exploit attempt.
+var exploitCategories = []int{21} // Web App Attack
 
 // HoneypotPortConfig finds the configuration of port, if it is a decoy.
 func HoneypotPortConfig(port int, ports []config.HoneypotPort) (config.HoneypotPort, bool) {

@@ -277,3 +277,31 @@ func TestDashboardActions(t *testing.T) {
 		t.Fatal("not counted again after unignore")
 	}
 }
+
+func TestWebRules(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	probe := func(ip string, at time.Duration, path string) event.Event {
+		return event.Event{Time: now.Add(at), IP: netip.MustParseAddr(ip), Source: event.SourceWeb, Kind: event.KindProbe,
+			Rule: event.RuleWeb, Key: path, Detail: "GET " + path + " HTTP/1.1", Categories: []int{19, 21}}
+	}
+	// The same path again and again is not a scan; three different ones are.
+	var evs []event.Event
+	for i := 0; i < 5; i++ {
+		evs = append(evs, probe("45.135.232.60", time.Duration(i)*time.Second, "/.env"))
+	}
+	evs = append(evs, probe("45.135.232.61", 0, "/.env"), probe("45.135.232.61", time.Second, "/.git/config"))
+	a.HandleBatch(ctx, evs)
+	if got := pendingIPs(t, a); len(got) != 0 {
+		t.Fatalf("queued too early: %v", got)
+	}
+	a.HandleBatch(ctx, []event.Event{probe("45.135.232.61", 2*time.Second, "/wp-login.php")})
+	// One exploit attempt counts on its own.
+	a.HandleBatch(ctx, []event.Event{{Time: now, IP: netip.MustParseAddr("45.135.232.62"), Source: event.SourceWeb,
+		Kind: event.KindExploit, Rule: event.RuleWeb, Detail: "GET /?x=${jndi:ldap://a/b} HTTP/1.1", Categories: []int{21}}})
+	got := pendingIPs(t, a)
+	if len(got) != 2 || got["45.135.232.61"] == nil || got["45.135.232.62"] == nil {
+		t.Fatalf("pending = %v", got)
+	}
+}

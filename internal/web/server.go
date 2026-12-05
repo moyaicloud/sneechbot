@@ -551,6 +551,10 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 	if seen[event.SourceFail2ban] && src.Fail2ban.Enabled {
 		out = append(out, "fail2ban: every ban.")
 	}
+	if wb := src.Webserver; seen[event.SourceWeb] && wb.Enabled {
+		out = append(out, fmt.Sprintf("Web server: one exploit attempt, or %d different sensitive paths probed and refused by your server, within %s.",
+			wb.ProbeThreshold, windowText(wb.Window.D())))
+	}
 	if u := src.UFW; seen[event.SourceUFW] && u.Enabled {
 		out = append(out, fmt.Sprintf("Firewall (UFW): %d different blocked ports within %s. "+
 			"Repeated attempts on the same port are never reported on their own.", u.MinPorts, windowText(u.Window.D())))

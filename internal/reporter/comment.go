@@ -64,6 +64,11 @@ type Evidence struct {
 	bans  int
 	jails orderedSet
 
+	web         int        // malicious requests in web server logs
+	webProbes   countedSet // sensitive paths probed
+	webExploits countedSet // exploit attempts, by kind
+	webExample  string     // one exploit request, quoted
+
 	fw      int            // connection attempts blocked by the firewall
 	fwPorts map[int]int    // per destination port
 	fwProto map[string]int // per protocol
@@ -117,6 +122,20 @@ func (e *Evidence) Add(r store.EventRow) {
 	case event.SourceFail2ban:
 		e.bans++
 		e.jails.add(e.red(r.Detail))
+	case event.SourceWeb:
+		e.web++
+		sig := websig.Classify(websig.ParseDetail(r.Detail))
+		if r.Kind == event.KindExploit {
+			for _, l := range sig.Labels {
+				e.webExploits.add(l)
+			}
+			if e.webExample == "" {
+				line, _, _ := strings.Cut(r.Detail, `\n`)
+				e.webExample = e.red(line)
+			}
+		} else if sig.Path != "" {
+			e.webProbes.add(e.red(cut(sig.Path, 40)))
+		}
 	case event.SourceUFW:
 		e.fw++
 		e.fwPorts[r.Port]++
@@ -190,6 +209,20 @@ func (e *Evidence) Comment() string {
 	}
 	if e.hp > 0 {
 		parts = append(parts, e.honeypot())
+	}
+	if e.web > 0 {
+		s := "Web: " + plural(e.web, "malicious request")
+		if n := len(e.webProbes.items); n > 0 {
+			s += fmt.Sprintf("; probes for %s: %s", plural(n, "sensitive path"), e.webProbes.join(5))
+		}
+		if len(e.webExploits.items) > 0 {
+			s += "; exploit attempts: " + e.webExploits.join(4)
+		}
+		if e.webExample != "" {
+			// Already escaped by sources.SanitizeText; %q would double it.
+			s += fmt.Sprintf("; e.g. \"%s\"", cut(e.webExample, 90))
+		}
+		parts = append(parts, s+".")
 	}
 	if e.fw > 0 {
 		parts = append(parts, e.firewall())

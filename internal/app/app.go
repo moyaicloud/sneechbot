@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/sources"
 	"github.com/moyaicloud/sneechbot/internal/store"
 	"github.com/moyaicloud/sneechbot/internal/web"
+	"github.com/moyaicloud/sneechbot/internal/websig"
 )
 
 // App is a running bot.
@@ -69,6 +71,9 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		event.RuleHoneypot: HoneypotRule(&src.Honeypot),
 		// Firewall: distinct blocked ports only; repeats on one port never fire.
 		event.RuleUFW: {Window: src.UFW.Window.D(), MinPorts: src.UFW.MinPorts},
+		// Web: an exploit counts on its own; probes from distinct refused paths.
+		event.RuleWeb: {Window: src.Webserver.Window.D(), MinPorts: src.Webserver.ProbeThreshold, Noun: "paths",
+			InstantKinds: []string{event.KindExploit}},
 	}, cfg.IgnorePrefixes, cfg.Testing.AllowPrivateIPs)
 
 	var api reporter.API
@@ -193,6 +198,12 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		start("ufw", u.Run)
 	}
+	if src.Webserver.Enabled {
+		a.Health.Set(event.SourceWeb, false, "starting")
+		w := &sources.Web{Cfg: &src.Webserver, Out: a.Events, Health: a.Health, Offsets: a.Store,
+			Logger: a.Log.With("source", "web"), Now: now}
+		start("web", w.Run)
+	}
 	if src.Honeypot.Enabled {
 		a.Health.Set(event.SourceHoneypot, true, "")
 		h := &sources.Honeypot{Cfg: &src.Honeypot, Out: a.Events, Health: a.Health,
@@ -277,6 +288,29 @@ func (a *App) Replay(ctx context.Context) error {
 			}
 			return event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleHoneypot,
 				Port: r.Port, Detail: r.Detail, Categories: sources.HoneypotCategories(p, r.Kind)}, true
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if wb := &src.Webserver; wb.Enabled {
+		err := a.replay(ctx, event.SourceWeb, wb.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
+			sig := websig.Classify(websig.ParseDetail(r.Detail))
+			ev := event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleWeb, Detail: r.Detail}
+			switch r.Kind {
+			case event.KindExploit:
+				ev.Categories = wb.Categories
+			case event.KindProbe:
+				ev.Categories, ev.Key = wb.ProbeCategories, sig.Path
+			default:
+				return event.Event{}, false
+			}
+			for _, p := range wb.IgnorePaths {
+				if p != "" && strings.HasPrefix(sig.Path, strings.ToLower(p)) {
+					return event.Event{}, false
+				}
+			}
+			return ev, true
 		})
 		if err != nil {
 			return err

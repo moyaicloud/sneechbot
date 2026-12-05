@@ -38,6 +38,7 @@ func (s *Server) funcs() template.FuncMap {
 		"pct":           pctOf,
 		"statusLevel":   statusLevel,
 		"kindLabel":     kindLabel,
+		"eventLabel":    eventLabel,
 		"sourceSlot":    sourceSlot,
 		"dict":          dict,
 	}
@@ -219,6 +220,15 @@ func kindLabel(kind string) string {
 		return "login attempt"
 	}
 	return kind
+}
+
+// eventLabel names an event for the events table, where the same kind can
+// mean different things per source.
+func eventLabel(source, kind string) string {
+	if source == "web" && kind == "probe" {
+		return "probed a sensitive path"
+	}
+	return kindLabel(kind)
 }
 
 // sourceSlot is the fixed categorical slot of a source (1-based).

@@ -16,6 +16,7 @@ const (
 	SourceFail2ban = "fail2ban"
 	SourceHoneypot = "honeypot"
 	SourceUFW      = "ufw"
+	SourceWeb      = "web"
 )
 
 // Event kinds.
@@ -39,6 +40,7 @@ const (
 	RuleFail2ban = "fail2ban"
 	RuleHoneypot = "honeypot"
 	RuleUFW      = "ufw_scan"
+	RuleWeb      = "web"
 )
 
 // Event is one observation of suspicious activity from an address.

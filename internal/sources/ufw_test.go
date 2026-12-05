@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func runUFW(t *testing.T, cfg config.UFW, clock func() time.Time) (chan event.Ev
 	t.Helper()
 	out := make(chan event.Event, 64)
 	h := event.NewHealth()
-	u := &UFW{Cfg: &cfg, Out: out, Health: h, Offsets: memOffsets{}, Now: clock,
+	u := &UFW{Cfg: &cfg, Out: out, Health: h, Offsets: &memOffsets{}, Now: clock,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -162,16 +163,26 @@ func TestUFWRetransmitWindow(t *testing.T) {
 	}
 }
 
-// memOffsets is an in-memory tail.OffsetStore.
-type memOffsets map[string]string
+// memOffsets is an in-memory tail.OffsetStore, safe for several followers.
+type memOffsets struct {
+	mu sync.Mutex
+	m  map[string]string
+}
 
-func (m memOffsets) GetKV(_ context.Context, key string) (string, bool, error) {
-	v, ok := m[key]
+func (o *memOffsets) GetKV(_ context.Context, key string) (string, bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	v, ok := o.m[key]
 	return v, ok, nil
 }
 
-func (m memOffsets) SetKV(_ context.Context, key, value string) error {
-	m[key] = value
+func (o *memOffsets) SetKV(_ context.Context, key, value string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.m == nil {
+		o.m = map[string]string{}
+	}
+	o.m[key] = value
 	return nil
 }
 
@@ -205,7 +216,7 @@ func TestUFWFlagsBlockedDecoyPort(t *testing.T) {
 	out := make(chan event.Event, 4)
 	h := event.NewHealth()
 	h.Set(PortHealthName(2222), true, "listening on :2222")
-	u := &UFW{Cfg: &cfg, Out: out, Health: h, Offsets: memOffsets{}, Now: time.Now,
+	u := &UFW{Cfg: &cfg, Out: out, Health: h, Offsets: &memOffsets{}, Now: time.Now,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DecoyPorts: map[int]bool{2222: true}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

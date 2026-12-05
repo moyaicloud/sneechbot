@@ -91,10 +91,30 @@ type Trust struct {
 
 // Sources groups all detection sources.
 type Sources struct {
-	SSH      SSH      `yaml:"ssh"`
-	Fail2ban Fail2ban `yaml:"fail2ban"`
-	Honeypot Honeypot `yaml:"honeypot"`
-	UFW      UFW      `yaml:"ufw"`
+	SSH       SSH       `yaml:"ssh"`
+	Fail2ban  Fail2ban  `yaml:"fail2ban"`
+	Honeypot  Honeypot  `yaml:"honeypot"`
+	UFW       UFW       `yaml:"ufw"`
+	Webserver Webserver `yaml:"webserver"`
+}
+
+// Webserver configures the web server log source (nginx, Apache): exploit
+// attempts count on their own; probes for sensitive paths that the server
+// refused count from ProbeThreshold different paths within Window.
+type Webserver struct {
+	Enabled bool `yaml:"enabled"`
+	// Paths are access logs in the combined or common format. Globs work.
+	Paths     []string `yaml:"paths"`
+	FromStart bool     `yaml:"from_start"`
+	// ProbeThreshold: different sensitive paths probed (and refused with a
+	// 4xx status) within Window that trigger a report.
+	ProbeThreshold  int      `yaml:"probe_threshold"`
+	Window          Duration `yaml:"window"`
+	Categories      []int    `yaml:"categories"`       // for exploit attempts
+	ProbeCategories []int    `yaml:"probe_categories"` // for probes
+	// IgnorePaths are path prefixes that are legitimate on your site and
+	// never count, e.g. /wp-login.php on a WordPress site.
+	IgnorePaths []string `yaml:"ignore_paths"`
 }
 
 // UFW configures the firewall source: new connection attempts that UFW
@@ -266,6 +286,14 @@ func Default() *Config {
 				IncludeUDP:    true,
 				RetentionDays: 14,
 				LogPrefixes:   []string{"[UFW BLOCK]"},
+			},
+			Webserver: Webserver{
+				Enabled:         false,
+				Paths:           []string{"/var/log/nginx/access.log"},
+				ProbeThreshold:  3,
+				Window:          Duration(24 * time.Hour),
+				Categories:      []int{21},     // Web App Attack
+				ProbeCategories: []int{19, 21}, // Bad Web Bot, Web App Attack
 			},
 			Honeypot: Honeypot{
 				Enabled: true,
@@ -498,6 +526,20 @@ func (c *Config) Validate() error {
 			}
 		}
 		checkCats(add, "sources.ufw.categories", u.Categories)
+	}
+
+	if wb := &c.Sources.Webserver; wb.Enabled {
+		if len(wb.Paths) == 0 {
+			add("sources.webserver.paths is empty")
+		}
+		if wb.ProbeThreshold < 2 {
+			add("sources.webserver.probe_threshold must be at least 2: one refused request is not a scan")
+		}
+		if wb.Window.D() < time.Minute || wb.Window.D() > 7*24*time.Hour {
+			add("sources.webserver.window must be between 1m and 168h (7 days)")
+		}
+		checkCats(add, "sources.webserver.categories", wb.Categories)
+		checkCats(add, "sources.webserver.probe_categories", wb.ProbeCategories)
 	}
 
 	h := &c.Sources.Honeypot

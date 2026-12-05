@@ -90,10 +90,10 @@
       <tr>
         <td class="nowrap">{{ts .Time}}</td>
         <td>{{template "sources" (list .Source)}}</td>
-        <td>{{kindLabel .Kind}}</td>
+        <td>{{eventLabel .Source .Kind}}</td>
         <td class="num">{{if .Port}}{{eventPort .Source .Port}}{{end}}</td>
         <td class="mono">{{.Username}}</td>
-        <td class="mono wrap">{{if ne .Detail (kindLabel .Kind)}}{{.Detail}}{{end}}</td>
+        <td class="mono wrap">{{if ne .Detail (eventLabel .Source .Kind)}}{{.Detail}}{{end}}</td>
       </tr>
     {{else}}
       <tr><td colspan="6" class="empty">No stored events. Events older than the retention period are deleted.</td></tr>

@@ -99,6 +99,24 @@ sources:
     log_prefixes: ["[UFW BLOCK]"]  # add your own iptables LOG / nftables `log prefix`
                                    # to read plain iptables/nftables (then read kern.log)
 
+  # Web server access logs (nginx, Apache; combined or common format).
+  # An exploit attempt (Log4Shell, path traversal, command injection, router
+  # exploits, attack tools such as sqlmap or nuclei ...) counts on its own.
+  # Probes for sensitive paths (/.env, /.git/, wp-login.php, phpMyAdmin ...)
+  # count only when your server refused them (4xx), from probe_threshold
+  # different paths. Ordinary 404s never count. Behind Cloudflare, make the
+  # web server log real visitor addresses (nginx real_ip, Apache
+  # mod_remoteip): requests logged with Cloudflare's addresses are skipped.
+  webserver:
+    enabled: false
+    paths: [/var/log/nginx/access.log]   # Apache: /var/log/apache2/access.log; globs work
+    from_start: false
+    probe_threshold: 3
+    window: 24h
+    categories: [21]          # exploit attempts: Web App Attack
+    probe_categories: [19, 21] # probes: Bad Web Bot, Web App Attack
+    ignore_paths: []          # paths legitimate on your site, e.g. [/wp-login.php] for WordPress
+
   honeypot:
     enabled: true
     listen: ""               # bind address; "" = all interfaces

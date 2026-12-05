@@ -204,3 +204,76 @@ func TestLoginTrustCanBeTurnedOff(t *testing.T) {
 		t.Fatalf("trusted with trust.successful_logins off: %+v", e)
 	}
 }
+
+func TestDashboardActions(t *testing.T) {
+	a := newTestApp(t)
+	ctx := context.Background()
+	now := time.Now()
+	ip := netip.MustParseAddr("45.135.232.40")
+	burst := func(from time.Duration) {
+		var evs []event.Event
+		for i := 0; i < 5; i++ {
+			evs = append(evs, event.Event{Time: now.Add(from + time.Duration(i)*time.Second), IP: ip, Source: event.SourceSSH,
+				Kind: event.KindAuthFail, Rule: event.RuleSSHAuth, Categories: []int{18, 22}})
+		}
+		a.HandleBatch(ctx, evs)
+	}
+	reportID := func() int64 {
+		t.Helper()
+		reps, _ := a.Store.ReportsForIP(ctx, ip.String())
+		for _, r := range reps {
+			if r.Status == store.StatusPending {
+				return r.ID
+			}
+		}
+		return 0
+	}
+
+	// Send now: goes out at once, despite the 6-hour quiet period.
+	burst(0)
+	ok, err := a.SendNow(ctx, reportID())
+	if err != nil || !ok {
+		t.Fatalf("send now: %v %v", ok, err)
+	}
+	if err := a.Reporter.ProcessDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if reps, _ := a.Store.ReportsForIP(ctx, ip.String()); reps[0].Status != store.StatusDryRun {
+		t.Fatalf("not sent at once: %+v", reps[0])
+	}
+
+	// Cancel: the report is cancelled and the counts start again.
+	other := netip.MustParseAddr("45.135.232.41")
+	ip = other
+	a.Cfg.AbuseIPDB.ReportCooldown = config.Duration(15 * time.Minute)
+	burst(time.Minute)
+	if ok, err := a.Cancel(ctx, reportID()); err != nil || !ok {
+		t.Fatalf("cancel: %v %v", ok, err)
+	}
+	if reportID() != 0 {
+		t.Fatal("report still queued after cancel")
+	}
+	burst(2 * time.Minute) // a new attack is counted from zero, and queued again
+	if reportID() == 0 {
+		t.Fatal("a new attack after cancel was not queued")
+	}
+
+	// Ignore: queued report cancelled, events ignored; unignore: counted again.
+	if err := a.Ignore(ctx, ip, "my office"); err != nil {
+		t.Fatal(err)
+	}
+	if reportID() != 0 {
+		t.Fatal("ignore did not cancel the queued report")
+	}
+	burst(3 * time.Minute)
+	if reportID() != 0 {
+		t.Fatal("an ignored address was queued")
+	}
+	if err := a.Unignore(ctx, ip); err != nil {
+		t.Fatal(err)
+	}
+	burst(4 * time.Minute)
+	if reportID() == 0 {
+		t.Fatal("not counted again after unignore")
+	}
+}

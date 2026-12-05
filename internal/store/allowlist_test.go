@@ -106,7 +106,7 @@ func TestCancelAndSendNow(t *testing.T) {
 	if reps[0].Status != StatusCancelled || reps[0].Error != "address logged in successfully" {
 		t.Fatalf("after cancel: %+v", reps[0])
 	}
-	if ok, _ := s.CancelReport(ctx, reps[0].ID, "x"); ok {
+	if ip, _ := s.CancelReport(ctx, reps[0].ID, "x"); ip != "" {
 		t.Fatal("cancelled a report that was not pending")
 	}
 	if ip, _ := s.SendNow(ctx, reps[0].ID, now); ip != "" {

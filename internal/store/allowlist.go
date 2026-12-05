@@ -120,15 +120,17 @@ func (s *Store) CancelPending(ctx context.Context, ip, why string) (bool, error)
 	return n > 0, nil
 }
 
-// CancelReport cancels one queued report.
-func (s *Store) CancelReport(ctx context.Context, id int64, why string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE reports SET status = 'cancelled', error = ? WHERE id = ? AND status = 'pending'`, why, id)
-	if err != nil {
-		return false, err
+// CancelReport cancels one queued report and returns its address, or ""
+// if it was no longer queued.
+func (s *Store) CancelReport(ctx context.Context, id int64, why string) (string, error) {
+	var ip string
+	err := s.db.QueryRowContext(ctx,
+		`UPDATE reports SET status = 'cancelled', error = ? WHERE id = ? AND status = 'pending' RETURNING ip`,
+		why, id).Scan(&ip)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	return ip, err
 }
 
 // SendNow marks a queued report to go out without waiting for the address

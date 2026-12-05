@@ -202,12 +202,24 @@ func (r *Reporter) dueAt(first, last time.Time) time.Time {
 	return quiet
 }
 
+// Wake makes the reporter look at the queue now, for example after "send
+// now" on the dashboard.
+func (r *Reporter) Wake() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
 // SendTime returns when a pending report will be sent, given the time of
 // the address's newest event (for the dashboard).
 func (r *Reporter) SendTime(rep store.Report, lastEvent time.Time) time.Time {
 	last := rep.LastSeen
 	if lastEvent.After(last) {
 		last = lastEvent
+	}
+	if rep.SendNow {
+		return rep.DueAt
 	}
 	t := r.dueAt(rep.FirstSeen, last)
 	if rep.DueAt.After(t) { // held back by a retry or a pause
@@ -221,6 +233,9 @@ func (r *Reporter) SendTime(rep store.Report, lastEvent time.Time) time.Time {
 // address has been quiet for quiet_period, or max_wait after its activity
 // began, whichever comes first.
 func (r *Reporter) holdBack(ctx context.Context, rep store.Report, now time.Time) (bool, error) {
+	if rep.SendNow {
+		return false, nil // the owner asked for it on the dashboard
+	}
 	last, err := r.Store.LastEventTime(ctx, rep.IP)
 	if err != nil {
 		return false, err

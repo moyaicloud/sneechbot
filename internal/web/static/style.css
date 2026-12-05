@@ -285,3 +285,23 @@ table.data td.empty { color: var(--ink-2); text-align: center; padding: 24px; }
 .w-85{width:85%} .w-86{width:86%} .w-87{width:87%} .w-88{width:88%} .w-89{width:89%} .w-90{width:90%} .w-91{width:91%} 
 .w-92{width:92%} .w-93{width:93%} .w-94{width:94%} .w-95{width:95%} .w-96{width:96%} .w-97{width:97%} .w-98{width:98%} 
 .w-99{width:99%} .w-100{width:100%}
+
+/* ---- actions ---- */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.action-bar { margin: 0 0 16px; }
+.action-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.inline-form { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0; }
+.inline-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.inline-form input[type="text"] {
+  font: inherit; font-size: 13px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--axis); border-radius: 8px; padding: 6px 10px; min-height: 34px; min-width: 220px;
+}
+.btn {
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--surface-2);
+  border: 1px solid var(--axis); border-radius: 8px; padding: 6px 12px; min-height: 34px; cursor: pointer;
+}
+.btn:hover { border-color: var(--ink-2); }
+.btn:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.btn-primary { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+.btn-small { font-size: 12px; padding: 3px 9px; min-height: 28px; }
+td .inline-form + .inline-form { margin-left: 4px; }

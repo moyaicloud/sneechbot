@@ -10,6 +10,22 @@
 </div>
 {{end}}
 <p class="actions"><a href="https://www.abuseipdb.com/check/{{.IP}}" target="_blank" rel="noopener noreferrer">View on AbuseIPDB ↗</a> · <a href="/ips">← All reported IPs</a></p>
+{{if .CanAct}}
+<div class="action-bar">
+{{if .Allowed}}
+  <form class="inline-form" method="post" action="/actions/unignore">
+    {{template "formhidden" .}}<input type="hidden" name="ip" value="{{.IP}}">
+    <button class="btn" type="submit">{{if .Allowed.Manual}}Stop ignoring this address{{else}}Remove the trust{{end}}</button>
+  </form>
+{{else}}
+  <form class="inline-form" method="post" action="/actions/ignore">
+    {{template "formhidden" .}}<input type="hidden" name="ip" value="{{.IP}}">
+    <label>Note <input class="action-text" type="text" name="note" maxlength="120" placeholder="optional, e.g. office VPN"></label>
+    <button class="btn" type="submit">Never report this address</button>
+  </form>
+{{end}}
+</div>
+{{end}}
 
 <div class="grid-2">
   <section class="card">
@@ -48,6 +64,12 @@
       {{if and (eq .Status "pending") $.Wait}}{{with $.Wait}}
       <p class="small muted">Waiting for the attack to stop, so the report can describe all of it. It is sent once the address has been quiet for {{.Quiet}}: {{if after .SendAt}}<span title="{{ts .SendAt}}">{{ago .SendAt}}</span>{{else}}now{{end}} if nothing more happens. If it keeps going, it is sent {{.MaxWait}} after it began, <span title="{{ts .Deadline}}">{{ago .Deadline}}</span>. Last activity <span title="{{ts .LastEvent}}">{{ago .LastEvent}}</span>.</p>
       {{end}}{{end}}
+      {{if and (eq .Status "pending") $.CanAct}}
+      <div class="action-row">
+        <form class="inline-form" method="post" action="/actions/send">{{template "formhidden" $}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn btn-primary" type="submit">Send now</button></form>
+        <form class="inline-form" method="post" action="/actions/cancel">{{template "formhidden" $}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn" type="submit">Cancel report</button></form>
+      </div>
+      {{end}}
       {{if .Comment}}<blockquote class="comment">{{.Comment}}</blockquote>{{end}}
       {{if ne .Status "pending"}}<div class="muted small">{{comma .EventCount}} event{{if ne .EventCount 1}}s{{end}} from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>{{else if .Retries}}<div class="muted small">{{.Retries}} retries</div>{{end}}
       {{if .Error}}<div class="small error-text">{{.Error}}</div>{{end}}

@@ -139,7 +139,7 @@
 <section class="card">
   <h2>Queue <span class="sub">each report waits until its address has been quiet for {{.QuietText}} (or active for {{.MaxWaitText}}), then goes out with the full statistics</span></h2>
   <div class="table-wrap"><table class="data">
-    <thead><tr><th scope="col">IP</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Active since</th><th scope="col">Last activity</th><th scope="col">Sends</th><th scope="col">Last error</th></tr></thead>
+    <thead><tr><th scope="col">IP</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Active since</th><th scope="col">Last activity</th><th scope="col">Sends</th><th scope="col">Last error</th>{{if .CanAct}}<th scope="col"><span class="sr-only">Actions</span></th>{{end}}</tr></thead>
     <tbody>
     {{range .Pending}}
       <tr>
@@ -150,6 +150,10 @@
         <td class="nowrap" title="{{ts .LastEvent}}">{{ago .LastEvent}}</td>
         <td class="nowrap"><span title="{{ts .SendAt}}">{{if after .SendAt}}{{ago .SendAt}}{{else}}now{{end}}</span>{{if and (after .SendBy) (.SendBy.After .SendAt)}}<div class="muted small" title="{{ts .SendBy}}">at the latest {{ago .SendBy}}</div>{{end}}</td>
         <td class="muted small wrap">{{.Error}}</td>
+        {{if $.CanAct}}<td class="nowrap">
+          <form class="inline-form" method="post" action="/actions/send">{{template "formhidden" $}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn btn-small btn-primary" type="submit">Send now</button></form>
+          <form class="inline-form" method="post" action="/actions/cancel">{{template "formhidden" $}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn btn-small" type="submit">Cancel</button></form>
+        </td>{{end}}
       </tr>
     {{end}}
     </tbody>

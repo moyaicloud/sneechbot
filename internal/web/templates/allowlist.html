@@ -1,0 +1,37 @@
+{{define "content"}}
+<h1 class="page-title">Allowlist</h1>
+<p class="muted">Addresses on this list are never reported, and their events are ignored.{{if .TrustOn}} An address that logs in successfully is added automatically, for {{.TrustText}} after each login.{{end}} For whole networks, use <code>ignore</code> in the config file.</p>
+
+{{if .CanAct}}
+<section class="card">
+  <h2>Add an address</h2>
+  <form class="inline-form" method="post" action="/actions/ignore">
+    {{template "formhidden" .}}
+    <label>Address <input class="action-text mono" type="text" name="ip" required maxlength="45" placeholder="203.0.113.7" autocomplete="off"></label>
+    <label>Note <input class="action-text" type="text" name="note" maxlength="120" placeholder="optional, e.g. office VPN"></label>
+    <button class="btn btn-primary" type="submit">Never report it</button>
+  </form>
+</section>
+{{end}}
+
+<section class="card">
+  <h2>Addresses <span class="sub">{{len .Entries}}</span></h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th scope="col">Address</th><th scope="col">Why</th><th scope="col">Note</th><th scope="col">Added or last login</th><th scope="col">Until</th>{{if .CanAct}}<th scope="col"><span class="sr-only">Actions</span></th>{{end}}</tr></thead>
+    <tbody>
+    {{range .Entries}}
+      <tr>
+        <td><a class="mono" href="/ip/{{.IP}}">{{.IP}}</a></td>
+        <td>{{allowReason .Reason}}</td>
+        <td class="wrap">{{.Note}}</td>
+        <td class="nowrap" title="{{ts .UpdatedAt}}">{{ago .UpdatedAt}}</td>
+        <td class="nowrap">{{if zero .ExpiresAt}}until removed{{else}}<span title="{{ts .ExpiresAt}}">{{ago .ExpiresAt}}</span>{{end}}</td>
+        {{if $.CanAct}}<td><form class="inline-form" method="post" action="/actions/unignore">{{template "formhidden" $}}<input type="hidden" name="ip" value="{{.IP}}"><button class="btn btn-small" type="submit">Remove</button></form></td>{{end}}
+      </tr>
+    {{else}}
+      <tr><td colspan="6" class="empty">No addresses yet.{{if $.TrustOn}} They appear here when someone logs in successfully, or when you add one.{{end}}</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+</section>
+{{end}}

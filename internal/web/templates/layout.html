@@ -15,6 +15,7 @@
   <nav aria-label="Main">
     <a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>Overview</a>
     <a href="/ips"{{if eq .Nav "ips"}} aria-current="page"{{end}}>Reported IPs</a>
+    <a href="/allowlist"{{if eq .Nav "allowlist"}} aria-current="page"{{end}}>Allowlist</a>
   </nav>
   <div class="topbar-meta">
     {{if .DryRun}}<span class="pill pill-info">Dry run</span>{{end}}
@@ -40,4 +41,5 @@
 {{define "status"}}<span class="badge badge-{{statusLevel .}}">{{.}}</span>{{end}}
 {{define "cats"}}{{range .}}<span class="tag">{{catName .}}</span>{{end}}{{end}}
 {{define "sources"}}{{range .}}<span class="src"><span class="key s{{sourceSlot .}}" aria-hidden="true"></span>{{.}}</span>{{end}}{{end}}
+{{define "formhidden"}}<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="back" value="{{.Back}}">{{end}}
 {{define "country"}}{{if .}}<span class="flag" aria-hidden="true">{{flag .}}</span> <span title="{{country .}}">{{.}}</span>{{else}}<span class="muted">—</span>{{end}}{{end}}

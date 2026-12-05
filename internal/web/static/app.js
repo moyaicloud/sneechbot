@@ -74,9 +74,17 @@
   var seconds = parseInt(document.body.getAttribute("data-refresh") || "0", 10);
   if (!seconds || seconds < 5 || !window.fetch || !window.DOMParser) return;
 
+  // Something typed into an action form is kept: no refresh until it is
+  // sent or cleared.
+  function typed() {
+    var inputs = document.querySelectorAll("input.action-text");
+    for (var i = 0; i < inputs.length; i++) if (inputs[i].value) return true;
+    return false;
+  }
+
   function busy() {
     var a = document.activeElement;
-    return document.hidden || (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || (tip && !tip.hidden);
+    return document.hidden || (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) || (tip && !tip.hidden) || typed();
   }
 
   function refresh() {

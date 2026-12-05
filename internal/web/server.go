@@ -48,6 +48,9 @@ type Deps struct {
 	Health   *event.Health
 	Reporter func() reporter.Status
 	Pipeline func() PipelineStats
+	// Actions lets the dashboard ignore addresses and send or cancel queued
+	// reports. Optional: without it the dashboard is read-only.
+	Actions Actions
 	// SendTime says when a pending report will be sent, given the time of
 	// the address's newest event. Optional.
 	SendTime  func(rep store.Report, lastEvent time.Time) time.Time
@@ -59,9 +62,10 @@ type Deps struct {
 
 // Server is the dashboard HTTP handler.
 type Server struct {
-	d     Deps
-	pages map[string]*template.Template
-	mux   *http.ServeMux
+	d       Deps
+	pages   map[string]*template.Template
+	mux     *http.ServeMux
+	csrfKey []byte // signs the token in action forms; new on every start
 }
 
 // New parses templates and builds the routes.
@@ -69,9 +73,9 @@ func New(d Deps) (*Server, error) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	s := &Server{d: d, pages: map[string]*template.Template{}, mux: http.NewServeMux()}
+	s := &Server{d: d, pages: map[string]*template.Template{}, mux: http.NewServeMux(), csrfKey: newCSRFKey()}
 	funcs := s.funcs()
-	for _, page := range []string{"overview", "ips", "ip", "error"} {
+	for _, page := range []string{"overview", "ips", "ip", "allowlist", "error"} {
 		t, err := template.New("layout.html").Funcs(funcs).
 			ParseFS(templateFS, "templates/layout.html", "templates/"+page+".html")
 		if err != nil {
@@ -87,6 +91,7 @@ func New(d Deps) (*Server, error) {
 	s.mux.HandleFunc("GET /ip/{ip}", s.ip)
 	s.mux.HandleFunc("GET /api/stats.json", s.statsJSON)
 	s.mux.HandleFunc("GET /api/reports.json", s.reportsJSON)
+	s.routeActions()
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "Page not found.")
 	})
@@ -177,7 +182,10 @@ func (s *Server) exposedWithoutLogin(r *http.Request) bool {
 }
 
 type layout struct {
-	Exposed  bool // opened through Cloudflare with no login in front
+	CanAct   bool   // the action buttons may be shown
+	CSRF     string // token for action forms
+	Back     string // this page, for forms to return to
+	Exposed  bool   // opened through Cloudflare with no login in front
 	Title    string
 	Nav      string
 	Refresh  int
@@ -190,7 +198,15 @@ type layout struct {
 
 func (s *Server) base(r *http.Request, title, nav string) layout {
 	now := s.d.Now()
+	canAct, _ := s.actionsAllowed(r)
+	back := "/"
+	if r != nil && r.Method == http.MethodGet {
+		back = r.URL.RequestURI()
+	}
 	return layout{
+		CanAct:   canAct,
+		CSRF:     s.csrfToken(),
+		Back:     back,
 		Exposed:  s.exposedWithoutLogin(r),
 		Title:    title,
 		Nav:      nav,
@@ -601,6 +617,24 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 			Quiet: windowText(a.QuietPeriod.D()), MaxWait: windowText(a.MaxWait.D())}
 	}
 	s.render(w, r, "ip", p)
+}
+
+type allowlistPage struct {
+	layout
+	Entries   []store.AllowEntry
+	TrustOn   bool
+	TrustText string
+}
+
+func (s *Server) allowlist(w http.ResponseWriter, r *http.Request) {
+	p := allowlistPage{layout: s.base(r, "Allowlist", "allowlist"), TrustOn: s.d.Cfg.Trust.SuccessfulLogins,
+		TrustText: windowText(s.d.Cfg.Trust.Duration.D())}
+	var err error
+	if p.Entries, err = s.d.Store.AllowlistList(r.Context(), s.d.Now(), "", 1000); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.render(w, r, "allowlist", p)
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {

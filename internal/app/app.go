@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -161,15 +162,24 @@ func (a *App) Close() error { return a.Store.Close() }
 func (a *App) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var wg sync.WaitGroup
-	start := func(name string, f func(context.Context) error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	var srcs, wg sync.WaitGroup // srcs: everything that sends events
+	startIn := func(wg *sync.WaitGroup, name string, f func(context.Context) error) {
+		wg.Go(func() {
 			if err := f(ctx); err != nil && ctx.Err() == nil {
 				a.Log.Error("component stopped", "component", name, "err", err)
 			}
-		}()
+		})
+	}
+	source := func(name string, f func(context.Context) error) { startIn(&srcs, name, f) }
+	start := func(name string, f func(context.Context) error) { startIn(&wg, name, f) }
+	// The pipeline stops last: a log's saved position says that everything
+	// before it was read, so what the sources sent must be stored.
+	srcsDone := make(chan struct{})
+	stop := func() {
+		cancel()
+		srcs.Wait()
+		close(srcsDone)
+		wg.Wait()
 	}
 
 	now := func() time.Time { return a.Now() }
@@ -183,13 +193,13 @@ func (a *App) Run(ctx context.Context) error {
 		a.Health.Set(event.SourceSSH, false, "starting")
 		s := &sources.SSH{Cfg: &src.SSH, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "ssh"), Now: now}
-		start("ssh", s.Run)
+		source("ssh", s.Run)
 	}
 	if src.Fail2ban.Enabled {
 		a.Health.Set(event.SourceFail2ban, false, "starting")
 		f := &sources.Fail2ban{Cfg: &src.Fail2ban, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "fail2ban"), Now: now}
-		start("fail2ban", f.Run)
+		source("fail2ban", f.Run)
 	}
 	if src.UFW.Enabled {
 		a.Health.Set(event.SourceUFW, false, "starting")
@@ -201,28 +211,28 @@ func (a *App) Run(ctx context.Context) error {
 				u.DecoyPorts[p.Port] = true
 			}
 		}
-		start("ufw", u.Run)
+		source("ufw", u.Run)
 	}
 	if src.Mail.Enabled {
 		a.Health.Set(event.SourceMail, false, "starting")
 		m := &sources.Mail{Cfg: &src.Mail, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "mail"), Now: now}
-		start("mail", m.Run)
+		source("mail", m.Run)
 	}
 	if src.Webserver.Enabled {
 		a.Health.Set(event.SourceWeb, false, "starting")
 		w := &sources.Web{Cfg: &src.Webserver, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "web"), Now: now}
-		start("web", w.Run)
+		source("web", w.Run)
 	}
 	if src.Honeypot.Enabled {
 		a.Health.Set(event.SourceHoneypot, true, "")
 		h := &sources.Honeypot{Cfg: &src.Honeypot, Out: a.Events, Health: a.Health,
 			Logger: a.Log.With("source", "honeypot"), Now: now}
-		start("honeypot", h.Run)
+		source("honeypot", h.Run)
 	}
 
-	start("pipeline", a.pipeline)
+	wg.Go(func() { a.pipeline(context.WithoutCancel(ctx), srcsDone) })
 	start("reporter", func(ctx context.Context) error { a.Reporter.Run(ctx); return nil })
 	start("enrichment", func(ctx context.Context) error { a.Reporter.RunEnrichment(ctx); return nil })
 	start("maintenance", a.maintenance)
@@ -243,25 +253,22 @@ func (a *App) Run(ctx context.Context) error {
 			Now:       now,
 		})
 		if err != nil {
-			cancel()
-			wg.Wait()
+			stop()
 			return err
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if err := srv.ListenAndServe(ctx, a.Cfg.Web.Listen); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				a.Log.Error("dashboard stopped", "err", err)
 				webErr = err
 				cancel()
 			}
-		}()
+		})
 	}
 
 	a.logStartup()
 	<-ctx.Done()
 	a.Log.Info("shutting down")
-	wg.Wait()
+	stop()
 	return webErr
 }
 
@@ -409,15 +416,18 @@ func (a *App) PipelineStats() web.PipelineStats {
 // pipeline is the single goroutine that stores events and feeds the
 // detector. It takes whatever is queued (up to a batch) and stores it in one
 // transaction, which keeps up with large bursts such as a catch-up after a
-// restart.
-func (a *App) pipeline(ctx context.Context) error {
+// restart. Once done is closed it finishes what is still queued.
+func (a *App) pipeline(ctx context.Context, done <-chan struct{}) {
 	batch := make([]event.Event, 0, 256)
 	for {
 		select {
-		case <-ctx.Done():
-			return nil
 		case ev := <-a.Events:
 			batch = append(batch[:0], ev)
+		case <-done:
+			if len(a.Events) == 0 {
+				return
+			}
+			batch = batch[:0]
 		}
 	drain:
 		for len(batch) < cap(batch) {
@@ -435,8 +445,14 @@ func (a *App) pipeline(ctx context.Context) error {
 // Handle processes one event synchronously.
 func (a *App) Handle(ctx context.Context, ev event.Event) { a.HandleBatch(ctx, []event.Event{ev}) }
 
+// maxEventAge: older log lines are not used. sneechbot may have been stopped
+// for weeks, and a report should be about something recent.
+const maxEventAge = 7 * 24 * time.Hour
+
 // HandleBatch filters, stores and counts a batch of events.
 func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
+	oldest := a.Now().Add(-maxEventAge)
+	evs = slices.DeleteFunc(evs, func(ev event.Event) bool { return ev.Time.Before(oldest) })
 	// Successful logins first: failures that arrive in the same batch as
 	// the login (a log read in one go, or a fast typo-then-success) must be
 	// dropped too, not counted after the trust.

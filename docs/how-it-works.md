@@ -121,15 +121,17 @@ Lookups are checked the same way. Both daily counts reset at 00:00 UTC, like Abu
 |---|---|
 | Daily limit reached (`429`) | Pauses sending until AbuseIPDB's reset time. Queued reports are kept. |
 | "You can only report the same IP address once in 15 minutes" (`429`) | Records the report as *skipped*. |
-| Server error (`5xx`) or network error | Retries with backoff, up to 5 times. |
+| No answer, or a server error (`5xx`) | Pauses sending and tries again: after 30 seconds, then less and less often, at least once an hour. Queued reports are kept for up to 48 hours (`max_wait` + `pending_max_age`). |
 | Key rejected (`401`/`403`) | Pauses for an hour and shows a banner on the dashboard. |
 
 `sneechbot verify report` tests the report path without publishing anything. It reports `127.0.0.2`, which AbuseIPDB provides for testing and which answers with the simulated 15-minute limit.
 
 ## Reliability
 
-- **Log files** are followed like `tail -F`: they survive rotation and truncation. The position is remembered across restarts, so no line is skipped or read twice.
-- **Restarts** don't reset counts: the honeypot's and web server's 24-hour counts are rebuilt from the database at startup. Addresses already reported stay in their cooldown.
+- **While sneechbot is stopped,** your logs go on. It remembers how far it read every log file and the systemd journal, and catches up at the next start, up to 7 days back. If a log was rotated meanwhile, it finishes the old file first, for example `auth.log.1`. (Compressed files such as `auth.log.2.gz` aren't read.)
+- **Lines read late** count at the time written in the log. A few typos spread over two days don't look like one attack.
+- **Rotation and truncation** while it's running are handled like in `tail -F`.
+- **Restarts** don't reset counts: they're rebuilt from the database at startup. Addresses already reported stay in their cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot handles at most 64 connections at once, and records and closes the rest.
 - **Memory:** about 20–40 MB in normal use. The detector tracks up to 100,000 addresses at once. If that fills up, addresses seen only once, more than an hour ago, are forgotten first.
 - **Storage** is a single SQLite file. Events are kept 90 days (firewall events 14), and reports 365.

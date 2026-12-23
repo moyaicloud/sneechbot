@@ -3,7 +3,6 @@
 package event
 
 import (
-	"context"
 	"net/netip"
 	"sort"
 	"sync"
@@ -73,24 +72,14 @@ type Event struct {
 }
 
 // Emit sends ev on ch without blocking. It reports false when the channel is
-// full, so a network flood cannot make the honeypot pile up memory.
+// full, so a network flood cannot make the honeypot pile up memory. Sources
+// that read a log just wait instead (ch <- ev): nothing in it gets lost, and
+// the pipeline runs until they have stopped.
 func Emit(ch chan<- Event, ev Event) bool {
 	select {
 	case ch <- ev:
 		return true
 	default:
-		return false
-	}
-}
-
-// Send delivers ev on ch, waiting while the pipeline is busy. Log sources use
-// it: the log file is already a buffer, so they slow down instead of losing
-// events. It reports false only when ctx is cancelled.
-func Send(ctx context.Context, ch chan<- Event, ev Event) bool {
-	select {
-	case ch <- ev:
-		return true
-	case <-ctx.Done():
 		return false
 	}
 }

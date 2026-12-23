@@ -136,36 +136,40 @@ const maxRecent = 100_000
 // Run blocks until ctx is cancelled.
 func (u *UFW) Run(ctx context.Context) error {
 	u.recent = map[ufwKey]time.Time{}
-	handle := func(line string) {
+	handle := func(line string, at time.Time) {
 		ev, ok := ParseUFWLine(line, u.Cfg)
 		if !ok {
 			return
 		}
-		ev.Time = u.Now()
-		if u.DecoyPorts[ev.Port] {
+		ev.Time = at
+		// A line from before the start says nothing about the rules now.
+		if u.DecoyPorts[ev.Port] && u.Now().Sub(at) < time.Minute {
 			u.Health.Set(PortHealthName(ev.Port), false, fmt.Sprintf(
 				"the firewall blocks this port, so the honeypot never sees connections: sudo ufw allow %d/tcp", ev.Port))
 		}
 		if u.retransmit(ev) {
 			return
 		}
-		if event.Send(ctx, u.Out, ev) {
-			u.Health.Seen(event.SourceUFW, ev.Time, false)
-		}
+		u.Out <- ev
+		u.Health.Seen(event.SourceUFW, ev.Time, false)
 	}
 	if u.Cfg.Mode == "journald" {
+		// Not --dmesg: it leaves out what was logged before the last reboot.
 		j := &journal{Bin: u.Cfg.Journalctl, What: "UFW (kernel)", Name: event.SourceUFW,
-			Health: u.Health, Logger: u.Logger, Args: []string{"--dmesg"}}
-		return j.Run(ctx, handle)
+			Health: u.Health, Offsets: u.Offsets, Logger: u.Logger, Now: u.Now, Args: []string{"_TRANSPORT=kernel"}}
+		return j.Run(ctx, func(_, msg string, at time.Time) { handle(msg, at) })
 	}
 	f := &tail.Follower{
 		Path:      u.Cfg.Path,
 		FromStart: u.Cfg.FromStart,
 		Offsets:   u.Offsets,
 		Logger:    u.Logger,
+		Now:       u.Now,
+		Time:      syslogTime,
 		OnState:   func(ok bool, msg string) { u.Health.Set(event.SourceUFW, ok, msg) },
 	}
-	return f.Run(ctx, handle)
+	f.Run(ctx, handle)
+	return nil
 }
 
 // retransmit reports whether ev repeats an attempt seen within the

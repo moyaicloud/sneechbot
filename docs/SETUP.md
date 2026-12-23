@@ -498,7 +498,7 @@ Under `sources:` → `webserver:`, set `enabled: true`, and set `paths` to your 
 | Apache, one `access.log` | `[/var/log/apache2/access.log]` |
 | One log per site, such as `example.com.access.log` | a pattern: `[/var/log/nginx/*access.log]` |
 
-A pattern is read when sneechbot starts: after adding a site with its own log, restart sneechbot. sneechbot reads the default log format of both servers (`combined`). A custom `log_format` must start the same way: address, two fields, `[time]`, `"request"`, status.
+With a pattern, sneechbot also picks up the log of a site you add later, within a minute. It reads the default log format of both servers (`combined`). A custom `log_format` must start the same way: address, two fields, `[time]`, `"request"`, status.
 
 - **If the site is behind Cloudflare** (an orange cloud in Cloudflare's DNS settings, or a Cloudflare Tunnel), the log shows Cloudflare's addresses or `127.0.0.1` instead of your visitors'. sneechbot skips those requests and says so on the dashboard. Make your web server log the real addresses with nginx's `real_ip` or Apache's `mod_remoteip`, as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/). Through a Cloudflare Tunnel, trust `127.0.0.1` instead of Cloudflare's ranges.
 - **If your site uses a path sneechbot considers sensitive**, such as `/wp-login.php` on WordPress or `/phpmyadmin`, and your visitors can get errors there, add it under `ignore_paths:`, for example `ignore_paths: [/wp-login.php]`.
@@ -689,6 +689,7 @@ If Docker is already on your server, you can run sneechbot in a container instea
   ```
 - **The container uses host networking.** The honeypot then sees attackers' real addresses, UFW's rules apply as normal, and the dashboard is on the server's `127.0.0.1:8080`. Don't change it to published ports (`ports:`): Docker's own firewall rules bypass UFW for those.
 - **`/var/log` is mounted read-only, as a whole folder.** Mounting single files would break when logs are rotated.
+- **`/etc/localtime` is mounted too,** so that sneechbot reads the times in your logs in your server's time zone.
 
 **Install Docker** using Docker's official instructions for [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) or [Debian](https://docs.docker.com/engine/install/debian/), including the Compose plugin.
 

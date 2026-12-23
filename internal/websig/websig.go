@@ -445,7 +445,7 @@ var plainName = regexp.MustCompile(`^[\w\[\].:$~-]*$`)
 
 // These bound the work an attacker can cause with one long request.
 const (
-	maxTarget = 3000
+	maxTarget = 4096
 	maxParams = 100
 )
 

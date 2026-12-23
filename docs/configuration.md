@@ -59,7 +59,7 @@ All of these are under `abuseipdb:`.
 | `report_cooldown` | `24h` | Report the same address at most once in this period (minimum `15m`; AbuseIPDB refuses repeats within 15 minutes). |
 | `quiet_period` | `6h` | A queued report is sent once its address has been quiet for this long, so the report covers the whole attack. `0s` sends as soon as a threshold is crossed. |
 | `max_wait` | `24h` | An address that never goes quiet is reported once it has been active this long, counted from its first event. |
-| `pending_max_age` | `24h` | A report still unsent this long after `max_wait` (for example while the daily limit is used up) is dropped. |
+| `pending_max_age` | `24h` | A report still unsent this long after `max_wait` (because the daily limit is used up, or AbuseIPDB can't be reached) is dropped. |
 | `max_reports_per_day` | `950` | sneechbot's own daily cap. It also never exceeds your account's real limit, which AbuseIPDB reports with every response. |
 | `enrich` | `true` | Look reported addresses up (country, ISP, usage type, score) for the dashboard. |
 | `enrich_ttl` | `24h` | Look the same address up at most once in this period. |
@@ -135,7 +135,7 @@ Under `sources: ssh:`. Reads failed logins from sshd's log.
 | `scan_threshold` | `3` | Connections that never complete the SSH handshake (scanners), within the window. |
 | `scan_categories` | `[14, 22]` | Port Scan, SSH. |
 | `include_usernames` | `invalid_only` | List the **non-existent** usernames an attacker tried in the report. `none` lists none. Real account names are never listed. |
-| `from_start` | `false` | On first start, also read what's already in the file. |
+| `from_start` | `false` | On the first start, also read what's already in the file, up to 7 days back. Later starts always continue where sneechbot stopped. |
 
 What counts as a failed login:
 - **Every wrong password, once.** sshd writes up to four lines about one try, and rsyslog can merge several tries into "message repeated 5 times"; sneechbot counts the tries, not the lines. Tries on accounts that exist but may not log in (`AllowUsers`, `DenyUsers`) count as well.
@@ -217,7 +217,7 @@ Under `sources: webserver:`. Off by default: turn it on if the server runs a web
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Turn the source on. |
-| `paths` | `[/var/log/nginx/access.log]` | Access logs to read. Apache's is `/var/log/apache2/access.log`. Globs work, for example `/var/log/nginx/*access.log` for one log per site. |
+| `paths` | `[/var/log/nginx/access.log]` | Access logs to read. Apache's is `/var/log/apache2/access.log`. Globs work, for example `/var/log/nginx/*access.log` for one log per site; new files that match are picked up within a minute. |
 | `probe_threshold` | `3` | This many **different** suspicious requests or probes within `window` trigger a report. At least 2. |
 | `window` | `24h` | How long they count. The counts survive restarts. |
 | `categories` | `[21]` | Web App Attack, for exploit attempts and suspicious requests. |
@@ -302,7 +302,7 @@ Ports below 1024 (such as 23) work too, because the systemd unit and the Docker 
 | `listen` | `""` | The address to listen on (`""` = all). |
 | `max_conns` | `64` | Concurrent connections handled. Extra ones are recorded and closed, which keeps floods harmless. |
 | `read_timeout` | `5s` | How long to wait for the client to send something. |
-| `max_payload` | `512` | Bytes of what the client sent that are kept and quoted in reports. |
+| `max_payload` | `512` | Bytes of what the client sent that are kept and quoted in reports. The web decoy always reads up to 4 KB, to recognise long exploit requests. |
 
 Internet-wide research scanners (Censys, Shodan and similar) that probe several decoy ports are reported as port scans, which is accurate. To leave them alone, add their ranges to `ignore`.
 

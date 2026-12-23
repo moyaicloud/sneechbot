@@ -103,8 +103,23 @@ func TestSweepAndCap(t *testing.T) {
 		t.Fatalf("tracked=%d untracked=%d", d.Tracked(), d.Untracked)
 	}
 	d.Observe(ev("45.135.232.4", event.RuleSSHAuth, 30*time.Minute))
+	d.Observe(ev("45.135.232.4", event.RuleSSHAuth, 32*time.Minute))
 	if d.Tracked() != 1 {
 		t.Fatalf("sweep did not expire old windows: %d", d.Tracked())
+	}
+}
+
+// Lines from yesterday are read while others attack right now. The live
+// events must not end the windows of the old ones.
+func TestOldLogBesideLiveEvents(t *testing.T) {
+	d := newDet()
+	var fired *Trigger
+	for i := range 3 {
+		d.Observe(ev("45.135.232.1", event.RuleSSHAuth, 24*time.Hour+time.Duration(i)*2*time.Minute))
+		fired = d.Observe(ev("45.135.232.2", event.RuleSSHAuth, time.Duration(i)*time.Minute))
+	}
+	if fired == nil || fired.Count != 3 {
+		t.Fatalf("3 failures within 2 minutes, trigger = %+v", fired)
 	}
 }
 

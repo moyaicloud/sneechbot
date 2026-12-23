@@ -122,7 +122,6 @@ func run(cfgPath string) error {
 	return a.Run(ctx)
 }
 
-// loadForAPI loads the config but only insists on what API commands need.
 func allowListed(b *bool) string {
 	switch {
 	case b == nil:
@@ -141,6 +140,7 @@ func loadEnvBeside(cfgPath string) {
 	}
 }
 
+// loadForAPI loads the config but only insists on what API commands need.
 func loadForAPI(cfgPath string) (*config.Config, *abuseipdb.Client, error) {
 	loadEnvBeside(cfgPath)
 	cfg, err := config.Load(cfgPath)

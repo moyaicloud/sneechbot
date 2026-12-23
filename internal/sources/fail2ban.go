@@ -21,6 +21,13 @@ import (
 // "Restore Ban" (re-applied after a fail2ban restart) and "Unban" do not match.
 var f2bBan = regexp.MustCompile(`fail2ban\.actions\s*\[\d+\]:\s*(?:NOTICE|WARNING)\s+\[([^\]]+)\]\s+Ban\s+(\S+)\s*$`)
 
+// fail2banTime reads the time at the start of a line in fail2ban.log, which
+// is in the server's time zone.
+func fail2banTime(line string, now time.Time) (time.Time, bool) {
+	t, err := time.ParseInLocation(time.DateTime, line[:min(len(line), len(time.DateTime))], time.Local)
+	return t, err == nil
+}
+
 // ParseFail2banLine parses one fail2ban.log line.
 func ParseFail2banLine(line string, cfg *config.Fail2ban) (event.Event, bool) {
 	m := f2bBan.FindStringSubmatch(line)
@@ -116,16 +123,18 @@ func (f *Fail2ban) Run(ctx context.Context) error {
 		FromStart: f.Cfg.FromStart,
 		Offsets:   f.Offsets,
 		Logger:    f.Logger,
+		Now:       f.Now,
+		Time:      fail2banTime,
 		OnState:   func(ok bool, msg string) { f.Health.Set(event.SourceFail2ban, ok, msg) },
 	}
-	return t.Run(ctx, func(line string) {
+	t.Run(ctx, func(line string, at time.Time) {
 		ev, ok := ParseFail2banLine(line, f.Cfg)
 		if !ok {
 			return
 		}
-		ev.Time = f.Now()
-		if event.Send(ctx, f.Out, ev) {
-			f.Health.Seen(event.SourceFail2ban, ev.Time, false)
-		}
+		ev.Time = at
+		f.Out <- ev
+		f.Health.Seen(event.SourceFail2ban, ev.Time, false)
 	})
+	return nil
 }

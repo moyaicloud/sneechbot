@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,20 @@ import (
 // The address is the first field, written by the server itself. Quoted
 // fields may contain escaped quotes (nginx writes \x22, Apache \").
 var accessLine = regexp.MustCompile(`^(\S+) \S+ \S+ \[[^\]]*\] "((?:[^"\\]|\\.)*)" (\d{3}) \S+(?: "(?:[^"\\]|\\.)*" "((?:[^"\\]|\\.)*)")?`)
+
+// accessTime reads the time of a request, the first value in brackets.
+func accessTime(line string, _ time.Time) (time.Time, bool) {
+	m := accessLineTime.FindStringSubmatch(line)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[1])
+	return t, err == nil
+}
+
+// accessLineTime matches the same fields before the time as accessLine: a
+// client chooses its username there, and must not be able to add a time.
+var accessLineTime = regexp.MustCompile(`^\S+ \S+ \S+ \[([^\]]*)\]`)
 
 // refused are statuses that mean the server did not serve the path, so a
 // request for a sensitive path was a probe that missed. 401 is not one: the
@@ -92,45 +108,107 @@ type Web struct {
 	Logger  *slog.Logger
 	Now     func() time.Time
 
+	rescan time.Duration // how often to look for new files, default 1 minute
+	poll   time.Duration // how often to look for new lines, default 1 second
+
 	mu        sync.Mutex
-	state     map[string]string // per file: "" when OK, else the problem
+	state     map[string]string // per followed file: "" when OK, else the problem
 	cfWarned  bool
 	cfSkipped uint64
 }
 
 // Run follows every file matching the configured paths until ctx is
-// cancelled. Globs are expanded once, at start.
+// cancelled. It keeps looking for new ones, such as the log of a site added
+// later.
 func (w *Web) Run(ctx context.Context) error {
-	var files []string
+	w.state = map[string]string{}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	if w.rescan <= 0 {
+		w.rescan = time.Minute
+	}
+	t := time.NewTicker(w.rescan)
+	defer t.Stop()
+	for last := (time.Time{}); ; {
+		now := w.Now()
+		for f, matched := range w.files() {
+			if !w.follow(f) {
+				continue
+			}
+			fl := &tail.Follower{Path: f, FromStart: w.Cfg.FromStart, Offsets: w.Offsets, Logger: w.Logger,
+				Now: w.Now, Time: accessTime, StopWhenGone: matched, Poll: w.poll,
+				OnState: func(ok bool, msg string) { w.fileState(f, ok, msg) }}
+			if !last.IsZero() {
+				// It is new, so all of it is. If somebody moved an old log here,
+				// only what was written since the last look counts.
+				fl.FromStart, fl.Since = true, last
+			}
+			wg.Go(func() {
+				fl.Run(ctx, w.handle)
+				w.unfollow(f)
+			})
+		}
+		w.refreshHealth()
+		last = now
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// files expands the configured paths, and says for each file whether a
+// pattern matched it; others are followed even before they exist. A pattern
+// such as access* also matches what logrotate made of a log. Those files are
+// left out.
+func (w *Web) files() map[string]bool {
+	files := map[string]bool{}
 	for _, p := range w.Cfg.Paths {
 		if strings.ContainsAny(p, "*?[") {
 			matches, _ := filepath.Glob(p)
-			files = append(files, matches...)
-			continue
+			for _, f := range matches {
+				files[f] = true
+			}
 		}
-		files = append(files, p) // followed even before it exists
 	}
-	if len(files) == 0 {
-		w.Health.Set(event.SourceWeb, false, "no access log matches "+strings.Join(w.Cfg.Paths, ", "))
-		<-ctx.Done()
-		return nil
+	w.mu.Lock()
+	for f := range files {
+		from := tail.RotatedFrom(f)
+		_, matched := files[from]
+		_, followed := w.state[from] // in the middle of a rotation, only access.log.1 exists
+		if matched || followed || tail.Compressed(f) {
+			delete(files, f)
+		}
 	}
-	w.state = map[string]string{}
-	var wg sync.WaitGroup
-	for _, f := range files {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fl := &tail.Follower{Path: f, FromStart: w.Cfg.FromStart, Offsets: w.Offsets, Logger: w.Logger,
-				OnState: func(ok bool, msg string) { w.fileState(f, ok, msg) }}
-			_ = fl.Run(ctx, func(line string) { w.handle(ctx, line) })
-		}()
+	w.mu.Unlock()
+	for _, p := range w.Cfg.Paths {
+		if !strings.ContainsAny(p, "*?[") {
+			files[p] = false
+		}
 	}
-	wg.Wait()
-	return nil
+	return files
 }
 
-func (w *Web) handle(ctx context.Context, line string) {
+// follow marks file as followed. It returns false if it already is.
+func (w *Web) follow(file string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, ok := w.state[file]; ok {
+		return false
+	}
+	w.state[file] = "starting"
+	return true
+}
+
+func (w *Web) unfollow(file string) {
+	w.mu.Lock()
+	delete(w.state, file)
+	w.mu.Unlock()
+	w.refreshHealth()
+}
+
+func (w *Web) handle(line string, at time.Time) {
 	p, ok := ParseAccessLine(line, w.Cfg)
 	if !ok {
 		return
@@ -148,10 +226,9 @@ func (w *Web) handle(ctx context.Context, line string) {
 		w.refreshHealth()
 		return
 	}
-	p.Event.Time = w.Now()
-	if event.Send(ctx, w.Out, p.Event) {
-		w.Health.Seen(event.SourceWeb, p.Event.Time, false)
-	}
+	p.Event.Time = at
+	w.Out <- p.Event
+	w.Health.Seen(event.SourceWeb, p.Event.Time, false)
 }
 
 func (w *Web) fileState(file string, ok bool, msg string) {
@@ -159,7 +236,7 @@ func (w *Web) fileState(file string, ok bool, msg string) {
 	if ok {
 		w.state[file] = ""
 	} else {
-		w.state[file] = file + ": " + msg
+		w.state[file] = msg
 	}
 	w.mu.Unlock()
 	w.refreshHealth()
@@ -170,12 +247,18 @@ func (w *Web) refreshHealth() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var problems []string
-	for _, msg := range w.state {
+	for _, f := range slices.Sorted(maps.Keys(w.state)) {
+		msg := w.state[f]
+		if msg != "" && !strings.Contains(msg, f) {
+			msg = f + ": " + msg
+		}
 		if msg != "" {
 			problems = append(problems, msg)
 		}
 	}
 	switch {
+	case len(w.state) == 0:
+		w.Health.Set(event.SourceWeb, false, "no access log matches "+strings.Join(w.Cfg.Paths, ", "))
 	case len(problems) > 0:
 		w.Health.Set(event.SourceWeb, false, strings.Join(problems, "; "))
 	case w.cfSkipped > 0:

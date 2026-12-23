@@ -178,6 +178,9 @@ func (c *Client) do(req *http.Request, endpoint string, out any) error {
 	req.Header.Set("User-Agent", "sneechbot/1")
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if u := (*url.Error)(nil); errors.As(err, &u) {
+			err = u.Err // the reason alone reads better on the dashboard
+		}
 		return err
 	}
 	defer resp.Body.Close()

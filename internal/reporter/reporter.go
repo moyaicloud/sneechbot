@@ -19,8 +19,11 @@ import (
 )
 
 const (
-	maxRetries = 5
-	retryBase  = 30 * time.Second
+	retryBase = 30 * time.Second
+	retryMax  = time.Hour
+	// backlogGrace: a report about something in the past, which was read
+	// late, waits this long, so that the rest of the log is read first.
+	backlogGrace = time.Minute
 	// evidenceWindow: a report also counts the address's events from up to
 	// this long before the activity that triggered it.
 	evidenceWindow = 24 * time.Hour
@@ -50,8 +53,36 @@ type Reporter struct {
 	mu             sync.Mutex
 	pausedUntil    time.Time
 	pauseReason    string
+	outage         outage // of /report
 	checkPaused    time.Time
+	checkOutage    outage // of /check
 	checkFailUntil map[string]time.Time
+}
+
+// outage counts failed requests in a row, while AbuseIPDB does not answer or
+// answers with a server error.
+type outage struct {
+	since, last time.Time // the first and the latest failure
+	n           int
+}
+
+// failed records a failure and returns how long to wait before the next try.
+func (o *outage) failed(now time.Time) time.Duration {
+	if o.n == 0 {
+		o.since = now
+	}
+	o.n++
+	o.last = now
+	return backoff(o.n)
+}
+
+// backoff is the wait after the nth failure in a row: 30 seconds, then twice
+// as long each time, up to an hour.
+func backoff(n int) time.Duration {
+	if n > 7 {
+		return retryMax
+	}
+	return min(retryBase<<max(n-1, 0), retryMax)
 }
 
 // Status describes the reporter for the dashboard.
@@ -60,6 +91,7 @@ type Status struct {
 	Enrich           bool      `json:"enrich"`
 	PausedUntil      time.Time `json:"paused_until,omitzero"`
 	PauseReason      string    `json:"pause_reason,omitempty"`
+	UnreachableSince time.Time `json:"unreachable_since,omitzero"` // no report got through since
 	ChecksPausedTill time.Time `json:"checks_paused_until,omitzero"`
 	MaxReportsPerDay int       `json:"max_reports_per_day"`
 	MaxChecksPerDay  int       `json:"max_checks_per_day"`
@@ -86,6 +118,11 @@ func (r *Reporter) Status() Status {
 	}
 	if now := r.Now(); r.pausedUntil.After(now) {
 		s.PausedUntil, s.PauseReason = r.pausedUntil, r.pauseReason
+	}
+	// Tries are at most retryMax apart. Without a recent one, because the
+	// report was cancelled for example, nobody knows.
+	if o := r.outage; o.n > 0 && r.Now().Sub(o.last) < retryMax+10*time.Minute {
+		s.UnreachableSince = o.since
 	}
 	if r.checkPaused.After(r.Now()) {
 		s.ChecksPausedTill = r.checkPaused
@@ -131,7 +168,11 @@ func (r *Reporter) Trigger(ctx context.Context, t *detect.Trigger) error {
 	if first.IsZero() || first.After(lastSeen) {
 		first = lastSeen
 	}
-	created, err := r.Store.QueueReport(ctx, ip, t.Categories, t.Source, first, lastSeen, now, r.dueAt(first, lastSeen))
+	due := r.dueAt(first, lastSeen)
+	if soon := now.Add(backlogGrace); now.Sub(lastSeen) > backlogGrace && due.Before(soon) {
+		due = soon
+	}
+	created, err := r.Store.QueueReport(ctx, ip, t.Categories, t.Source, first, lastSeen, now, due)
 	if err != nil {
 		return err
 	}
@@ -161,8 +202,8 @@ func (r *Reporter) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-r.wake:
-			// A new report is only due after the settle delay; the ticker
-			// picks it up. Waking here just keeps a zero delay responsive.
+			// A new report waits until its address is quiet, and the ticker
+			// picks it up. This is for "Send now" on the dashboard.
 		}
 	}
 }
@@ -327,6 +368,9 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 	// AbuseIPDB defines the timestamp as "the datetime of the attack or
 	// earliest observance of attack"; the comment gives the full span.
 	res, apiErr := r.API.Report(ctx, rep.IP, rep.Categories, comment, first)
+	if !abuseipdb.IsRetryable(apiErr) && ctx.Err() == nil {
+		r.reachable()
+	}
 	var ae *abuseipdb.APIError
 	switch {
 	case apiErr == nil:
@@ -361,20 +405,30 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		return true, r.Store.Reschedule(ctx, rep.ID, rep.Retries, now.Add(authPause), apiErr.Error())
 
 	case abuseipdb.IsRetryable(apiErr):
+		// AbuseIPDB is down, or this server is offline. The others would
+		// fail too, so everything waits. The report itself waits by its own
+		// count, so that one that always fails cannot hold up the rest.
+		r.mu.Lock()
+		wait := r.outage.failed(now)
+		r.mu.Unlock()
+		r.pause(now.Add(wait), "AbuseIPDB can't be reached: "+apiErr.Error())
 		retries := rep.Retries + 1
-		if retries >= maxRetries {
-			fin.Status, fin.Error = store.StatusFailed, apiErr.Error()
-			r.Logger.Error("report failed", "ip", rep.IP, "err", apiErr)
-			return false, r.Store.FinishReport(ctx, rep.ID, fin)
-		}
-		wait := retryBase << (retries - 1)
-		r.Logger.Warn("report failed, will retry", "ip", rep.IP, "in", wait.String(), "err", apiErr)
-		return false, r.Store.Reschedule(ctx, rep.ID, retries, now.Add(wait), apiErr.Error())
+		return true, r.Store.Reschedule(ctx, rep.ID, retries, now.Add(max(wait, backoff(retries))), apiErr.Error())
 
 	default:
 		fin.Status, fin.Error = store.StatusFailed, apiErr.Error()
 		r.Logger.Error("report rejected", "ip", rep.IP, "err", apiErr)
 		return false, r.Store.FinishReport(ctx, rep.ID, fin)
+	}
+}
+
+// reachable ends an outage: AbuseIPDB answered.
+func (r *Reporter) reachable() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.outage.n > 0 {
+		r.Logger.Info("AbuseIPDB can be reached again", "after", r.Now().Sub(r.outage.since).Round(time.Second).String())
+		r.outage = outage{}
 	}
 }
 
@@ -497,6 +551,13 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 				r.checkPaused = now.Add(authPause)
 				r.mu.Unlock()
 				return err
+			case abuseipdb.IsRetryable(err): // the others would fail too
+				r.mu.Lock()
+				wait := r.checkOutage.failed(now)
+				r.checkPaused = now.Add(wait)
+				r.mu.Unlock()
+				r.Logger.Warn("check failed, will retry", "ip", ip, "in", wait.String(), "err", err)
+				return nil
 			default:
 				r.mu.Lock()
 				r.checkFailUntil[ip] = now.Add(time.Hour)
@@ -505,6 +566,9 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 				continue
 			}
 		}
+		r.mu.Lock()
+		r.checkOutage = outage{}
+		r.mu.Unlock()
 		if err := r.Store.SaveIPInfo(ctx, store.IPInfo{
 			IP:               ip,
 			Score:            res.AbuseConfidenceScore,

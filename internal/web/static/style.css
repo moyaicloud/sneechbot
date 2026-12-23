@@ -115,6 +115,10 @@ h3 { font-size: 14px; }
 .topbar nav a:hover { background: var(--surface-2); text-decoration: none; }
 .topbar nav a[aria-current="page"] { color: var(--ink); background: var(--surface-2); font-weight: 600; }
 .topbar-meta { margin-left: auto; display: flex; gap: 8px; }
+@media (max-width: 600px) { /* the menu gets a row of its own */
+  .topbar { flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; }
+  .topbar nav { order: 1; flex-basis: 100%; }
+}
 .pill { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; }
 .pill-info { background: var(--info-tint); color: var(--info-text); }
 .pill-warning { background: var(--warning-tint); color: var(--warning-text); }
@@ -172,7 +176,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 .chart .mark { outline: none; cursor: default; }
 .chart .mark:hover path, .chart .mark:focus path { opacity: 0.78; }
 .chart .mark:hover .hit, .chart .mark:focus .hit { fill: var(--grid); fill-opacity: 0.35; }
-.legend { list-style: none; display: flex; gap: 16px; margin: 0 0 6px; padding: 0; color: var(--ink-2); font-size: 12px; }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 6px; padding: 0; color: var(--ink-2); font-size: 12px; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .swatch.s1, .key.s1 { background: var(--series-1); }
@@ -198,7 +202,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 .key { display: inline-block; width: 10px; height: 3px; border-radius: 2px; background: var(--ink-2); }
 
 /* ---- tables ---- */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; } /* relative: keeps hidden labels inside */
 table.data { width: 100%; border-collapse: collapse; }
 table.data th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 6px 10px; border-bottom: 1px solid var(--axis); white-space: nowrap; }
 table.data td { padding: 8px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }

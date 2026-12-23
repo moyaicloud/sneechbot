@@ -120,27 +120,6 @@ func TestUFWFileModeAndRetransmits(t *testing.T) {
 	}
 }
 
-func TestUFWJournaldMode(t *testing.T) {
-	dir := t.TempDir()
-	fake := filepath.Join(dir, "journalctl")
-	script := "#!/bin/sh\n" +
-		"case \"$*\" in *--dmesg*) ;; *) echo 'missing --dmesg' >&2; exit 2;; esac\n" +
-		"echo '" + ufwSYN + "'\n" +
-		"echo '" + strings.Replace(ufwSYN, "DPT=24521", "DPT=445", 1) + "'\n" +
-		"sleep 5\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Default().Sources.UFW
-	cfg.Mode, cfg.Journalctl = "journald", fake
-	out, _, stop := runUFW(t, cfg, time.Now)
-	defer stop()
-	got := collect(out, 2, 3*time.Second)
-	if len(got) != 2 || got[1].Port != 445 {
-		t.Fatalf("events = %+v", got)
-	}
-}
-
 func TestUFWRetransmitWindow(t *testing.T) {
 	now := time.Date(2026, 12, 3, 19, 0, 0, 0, time.UTC)
 	u := &UFW{recent: map[ufwKey]time.Time{}}
@@ -205,9 +184,23 @@ func TestParseCustomLogPrefix(t *testing.T) {
 
 // A block on a honeypot port means the firewall hides the honeypot.
 func TestUFWFlagsBlockedDecoyPort(t *testing.T) {
-	dir := t.TempDir()
-	log := filepath.Join(dir, "ufw.log")
 	line := strings.Replace(ufwSYN, "DPT=24521", "DPT=2222", 1)
+	st := decoyHealth(t, line)
+	if st.OK || !strings.Contains(st.Message, "sudo ufw allow 2222/tcp") {
+		t.Errorf("decoy port health = %+v", st)
+	}
+	// Maybe the port was opened since then.
+	hourAgo := time.Now().Add(-time.Hour).Format(time.RFC3339)
+	if st := decoyHealth(t, hourAgo+" web1 kernel: "+line); !st.OK {
+		t.Errorf("an old line changed the decoy port's health: %+v", st)
+	}
+}
+
+// decoyHealth returns the health of decoy port 2222 after a line that was in
+// the log at the start.
+func decoyHealth(t *testing.T, line string) event.Status {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "ufw.log")
 	if err := os.WriteFile(log, []byte(line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -227,11 +220,9 @@ func TestUFWFlagsBlockedDecoyPort(t *testing.T) {
 	}
 	for _, st := range h.Snapshot() {
 		if st.Name == PortHealthName(2222) {
-			if st.OK || !strings.Contains(st.Message, "sudo ufw allow 2222/tcp") {
-				t.Fatalf("decoy port health = %+v", st)
-			}
-			return
+			return st
 		}
 	}
 	t.Fatal("decoy port missing from health")
+	return event.Status{}
 }

@@ -252,23 +252,26 @@ func (s *SSH) Run(ctx context.Context) error {
 	c := newSSHCounter(s.Cfg)
 	send := func(evs []event.Event) {
 		for _, ev := range evs {
-			if event.Send(ctx, s.Out, ev) {
-				s.Health.Seen(event.SourceSSH, ev.Time, false)
-			}
+			s.Out <- ev
+			s.Health.Seen(event.SourceSSH, ev.Time, false)
 		}
 	}
 	if s.Cfg.Mode == "journald" {
 		// Matches on the same field are ORed by journalctl.
-		j := &journal{Bin: s.Cfg.Journalctl, What: "sshd", Name: event.SourceSSH, Health: s.Health, Logger: s.Logger,
+		j := &journal{Bin: s.Cfg.Journalctl, What: "sshd", Name: event.SourceSSH,
+			Health: s.Health, Offsets: s.Offsets, Logger: s.Logger, Now: s.Now,
 			Args: []string{"SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "SYSLOG_IDENTIFIER=sshd-auth"}}
-		return j.Run(ctx, func(msg string) { send(c.message(msg, s.Now())) })
+		return j.Run(ctx, func(_, msg string, at time.Time) { send(c.message(msg, at)) })
 	}
 	f := &tail.Follower{
 		Path:      s.Cfg.Path,
 		FromStart: s.Cfg.FromStart,
 		Offsets:   s.Offsets,
 		Logger:    s.Logger,
+		Now:       s.Now,
+		Time:      syslogTime,
 		OnState:   func(ok bool, msg string) { s.Health.Set(event.SourceSSH, ok, msg) },
 	}
-	return f.Run(ctx, func(line string) { send(c.line(line, s.Now())) })
+	f.Run(ctx, func(line string, at time.Time) { send(c.line(line, at)) })
+	return nil
 }

@@ -54,7 +54,7 @@
     {{.HourlySVG}}
     <details class="tableview" id="tv-hourly"><summary>Table view</summary>
       <table class="data compact"><thead><tr><th scope="col">Hour (UTC)</th>{{range .Series}}<th scope="col" class="num">{{.}}</th>{{end}}<th scope="col" class="num">Total</th></tr></thead>
-      <tbody>{{range .Hourly}}<tr><td>{{.Hour.Format "Jan 2 15:04"}}</td><td class="num">{{index .BySource "ssh"}}</td><td class="num">{{index .BySource "fail2ban"}}</td><td class="num">{{index .BySource "honeypot"}}</td><td class="num">{{.Total}}</td></tr>{{end}}</tbody></table>
+      <tbody>{{range $h := .Hourly}}<tr><td>{{$h.Hour.Format "Jan 2 15:04"}}</td>{{range $.Series}}<td class="num">{{comma (index $h.BySource .)}}</td>{{end}}<td class="num">{{comma $h.Total}}</td></tr>{{end}}</tbody></table>
     </details>
   </figure>
 </div>
@@ -73,7 +73,7 @@
   </section>
   <section class="card">
     <h2>Sources</h2>
-    <table class="data compact">
+    <div class="table-wrap"><table class="data compact">
       <thead><tr><th scope="col">Source</th><th scope="col">Status</th><th scope="col" class="num">Events since start</th><th scope="col">Last event</th></tr></thead>
       <tbody>
       {{range .Sources}}
@@ -87,7 +87,7 @@
         <tr><td colspan="4" class="muted">No sources are enabled.</td></tr>
       {{end}}
       </tbody>
-    </table>
+    </table></div>
     <p class="muted small">Since start: {{comma .Pipeline.Processed}} events processed · {{comma .Pipeline.Ignored}} ignored (private or allow-listed addresses) · {{comma .Pipeline.Tracked}} counters in memory</p>
   </section>
 </div>
@@ -179,7 +179,7 @@
         <td><a href="https://www.abuseipdb.com/check/{{.IP}}" target="_blank" rel="noopener noreferrer">AbuseIPDB ↗</a></td>
       </tr>
     {{else}}
-      <tr><td colspan="9" class="empty">No reports yet. Reports appear here once an address crosses a threshold and its short settle delay has passed.</td></tr>
+      <tr><td colspan="9" class="empty">No reports yet. An address appears here once it crossed a threshold and was then quiet for {{.QuietText}}, or active for {{.MaxWaitText}}.</td></tr>
     {{end}}
     </tbody>
   </table></div>

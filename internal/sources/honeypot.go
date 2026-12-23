@@ -171,19 +171,30 @@ var http404 = func() string {
 // httpRequestLine is "METHOD target HTTP/x.y".
 var httpRequestLine = regexp.MustCompile(`^[A-Z]{3,10} \S+ HTTP/\d(?:\.\d)?$`)
 
+// maxHTTPRequest is how much of a request the HTTP decoy reads, even if
+// max_payload is less: the attack can be far into a long request.
+const maxHTTPRequest = 4096
+
 // handleHTTP answers like a web server and records the request. Exploit
 // attempts become "exploit" events, which count on their own.
 func (h *Honeypot) handleHTTP(conn net.Conn, p config.HoneypotPort, name string) {
-	buf := make([]byte, 0, h.Cfg.MaxPayload)
-	tmp := make([]byte, 512)
-	for len(buf) < h.Cfg.MaxPayload {
+	limit := 0 // with max_payload: 0, nothing that was sent is kept
+	if h.Cfg.MaxPayload > 0 {
+		limit = max(h.Cfg.MaxPayload, maxHTTPRequest)
+	}
+	var buf []byte
+	tmp := make([]byte, 1024)
+	for len(buf) < limit {
 		n, err := conn.Read(tmp)
 		if n > 0 {
-			buf = append(buf, tmp[:min(n, h.Cfg.MaxPayload-len(buf))]...)
+			buf = append(buf, tmp[:min(n, limit-len(buf))]...)
 		}
 		if err != nil || bytes.Contains(buf, []byte("\r\n\r\n")) || bytes.Contains(buf, []byte("\n\n")) {
 			break
 		}
+	}
+	if len(buf) == limit && !bytes.ContainsRune(buf, '\n') {
+		buf = append(buf, " HTTP/1.1\n"...) // the end of a very long request line is missing
 	}
 	if len(buf) == 0 {
 		h.record(conn, p, name, event.KindConnect, "")

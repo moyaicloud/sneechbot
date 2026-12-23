@@ -1,4 +1,4 @@
-// Package web serves the read-only dashboard and JSON API.
+// Package web serves the dashboard and a read-only JSON API.
 package web
 
 import (

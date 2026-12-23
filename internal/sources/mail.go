@@ -34,14 +34,13 @@ var (
 )
 
 // ParseMail parses one message of a mail server: failed logins become
-// auth_fail events, successful ones login_ok. program wrote the message; it
-// is "" when that isn't known (messages from the systemd journal). n is how
-// many logins the message stands for.
+// auth_fail events, successful ones login_ok. program wrote the message. n is
+// how many logins the message stands for.
 func ParseMail(program, msg string, cfg *config.Mail) (ev event.Event, n int) {
 	msg, n = unrepeat(msg)
 	ev.Source = event.SourceMail
 	var ip string
-	if program == "" || strings.HasSuffix(program, "/smtpd") {
+	if strings.HasSuffix(program, "/smtpd") {
 		if m := postfixFail.FindStringSubmatch(msg); m != nil {
 			ev.Kind, ev.Detail, ip = event.KindAuthFail, "smtp", m[1]
 			if strings.Contains(program, "/submission") {
@@ -51,7 +50,7 @@ func ParseMail(program, msg string, cfg *config.Mail) (ev event.Event, n int) {
 			ev.Kind, ev.Detail, ip = event.KindLoginOK, "smtp", m[1]
 		}
 	}
-	if program == "" || program == "dovecot" {
+	if program == "dovecot" {
 		if m := dovecotLogin.FindStringSubmatch(msg); m != nil {
 			if rips := dovecotRIP.FindAllStringSubmatch(m[2], -1); len(rips) > 0 {
 				ev.Detail, ip = m[1], rips[len(rips)-1][1]
@@ -89,25 +88,27 @@ type Mail struct {
 
 // Run blocks until ctx is cancelled.
 func (m *Mail) Run(ctx context.Context) error {
-	handle := func(program, msg string) {
+	handle := func(program, msg string, at time.Time) {
 		ev, n := ParseMail(program, msg, m.Cfg)
-		ev.Time = m.Now()
+		ev.Time = at
 		for range n {
-			if event.Send(ctx, m.Out, ev) {
-				m.Health.Seen(event.SourceMail, ev.Time, false)
-			}
+			m.Out <- ev
+			m.Health.Seen(event.SourceMail, ev.Time, false)
 		}
 	}
 	if m.Cfg.Mode == "journald" {
 		j := &journal{Bin: m.Cfg.Journalctl, What: "Postfix and Dovecot", Name: event.SourceMail,
-			Health: m.Health, Logger: m.Logger, Args: []string{"--unit=postfix*", "--unit=dovecot*"}}
-		return j.Run(ctx, func(msg string) { handle("", msg) })
+			Health: m.Health, Offsets: m.Offsets, Logger: m.Logger, Now: m.Now,
+			Args: []string{"--unit=postfix*", "--unit=dovecot*"}}
+		return j.Run(ctx, handle)
 	}
 	f := &tail.Follower{Path: m.Cfg.Path, FromStart: m.Cfg.FromStart, Offsets: m.Offsets, Logger: m.Logger,
+		Now: m.Now, Time: syslogTime,
 		OnState: func(ok bool, msg string) { m.Health.Set(event.SourceMail, ok, msg) }}
-	return f.Run(ctx, func(line string) {
+	f.Run(ctx, func(line string, at time.Time) {
 		if program, msg, ok := splitSyslog(line); ok {
-			handle(program, msg)
+			handle(program, msg, at)
 		}
 	})
+	return nil
 }

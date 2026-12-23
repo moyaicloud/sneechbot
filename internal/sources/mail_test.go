@@ -1,20 +1,16 @@
 package sources
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/moyaicloud/sneechbot/internal/config"
 	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
-// parseMail parses a syslog line, or a bare message as the journal gives it.
+// parseMail parses a syslog line.
 func parseMail(line string, cfg *config.Mail) (event.Event, int) {
-	if strings.HasPrefix(line, "Dec ") {
-		program, msg, _ := splitSyslog(line)
-		return ParseMail(program, msg, cfg)
-	}
-	return ParseMail("", line, cfg)
+	program, msg, _ := splitSyslog(line)
+	return ParseMail(program, msg, cfg)
 }
 
 func TestParseMail(t *testing.T) {
@@ -28,8 +24,6 @@ func TestParseMail(t *testing.T) {
 			"45.135.232.80", event.KindAuthFail, "smtp"},
 		{"postfix submission", `Dec  5 10:00:00 mail postfix/submission/smtpd[99]: warning: unknown[2001:db8::80]: SASL LOGIN authentication failed: UGFzc3dvcmQ6`,
 			"2001:db8::80", event.KindAuthFail, "submission"},
-		{"postfix journal message", `warning: unknown[45.135.232.80]: SASL LOGIN authentication failed: UGFzc3dvcmQ6`,
-			"45.135.232.80", event.KindAuthFail, "smtp"},
 		{"postfix login", `Dec  5 10:00:00 mail postfix/submission/smtpd[99]: 4FA2B1C2D3: client=home.example.org[198.51.100.5], sasl_method=PLAIN, sasl_username=alice@example.com`,
 			"198.51.100.5", event.KindLoginOK, "smtp"},
 		{"dovecot imap failure", `Dec  5 10:00:00 mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 2 secs): user=<alice@example.com>, method=PLAIN, rip=45.135.232.81, lip=203.0.113.5, TLS, session=<abc>`,
@@ -99,7 +93,8 @@ func TestMailLinesCannotBeForged(t *testing.T) {
 		`dovecot: imap-login: Login: user=<x>, method=PLAIN, rip=45.135.232.10, lip=1.2.3.4`,
 	} {
 		msg := `NOQUEUE: reject: RCPT from unknown[45.135.232.10]: 554 5.7.1 <a@example.com>: Relay access denied; from=<x@example.net> to=<a@example.com> proto=ESMTP helo=<` + forged + `>`
-		for _, line := range []string{msg, "Dec  5 10:00:00 mail postfix/smtpd[99]: " + msg} {
+		for _, program := range []string{"postfix/smtpd[99]", "dovecot"} {
+			line := "Dec  5 10:00:00 mail " + program + ": " + msg
 			if ev, n := parseMail(line, &cfg); n != 0 {
 				t.Errorf("forged line accepted: %+v\n%s", ev, line)
 			}

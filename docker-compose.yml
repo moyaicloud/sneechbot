@@ -29,6 +29,13 @@ services:
       # the inode, so the bot would keep reading the old file after logrotate.
       # Same path inside and out, so one config works for Docker and systemd.
       - /var/log:/var/log:ro
+      # The server's time zone, for the times written in the logs. If Docker
+      # says this file doesn't exist, your server uses UTC: delete the entry.
+      - type: bind
+        source: /etc/localtime
+        target: /etc/localtime
+        read_only: true
+        bind: {create_host_path: false}
       - sneechbot-data:/var/lib/sneechbot
 
     # auth.log and fail2ban.log are readable by group "adm" (GID 4 on

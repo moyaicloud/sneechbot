@@ -39,7 +39,7 @@ For Docker, use `docker compose logs --tail 50` instead.
 | SSH: `no such file` | There's no `/var/log/auth.log` (Debian 12+, minimal images). Set `sources.ssh.mode: journald` (systemd install), or install `rsyslog`. |
 | UFW: `no such file` | There's no `/var/log/ufw.log` yet. It appears once UFW has logged a block, which takes minutes on an internet-facing server. Check that UFW is active and logging (`sudo ufw status verbose`). Without `rsyslog`, set `sources.ufw.mode: journald`. If you don't use UFW, set `sources.ufw.enabled: false`. |
 | `journalctl exited` | journald mode can't run `journalctl`. The systemd unit gives access through the `systemd-journal` group. In Docker, journald mode isn't available: use log files. |
-| Web: `no access log matches …` | A pattern in `sources.webserver.paths` matched no file. Check with `ls -l /var/log/nginx/` (Apache: `/var/log/apache2/`) and fix the pattern. Patterns are matched when sneechbot starts, so restart it after adding a site. |
+| Web: `no access log matches …` | A pattern in `sources.webserver.paths` matched no file. Check with `ls -l /var/log/nginx/` (Apache: `/var/log/apache2/`) and fix the pattern. New files are picked up within a minute. |
 | Web: `no such file` | The access log doesn't exist yet, or `paths` names the wrong file. nginx: `/var/log/nginx/access.log`; Apache: `/var/log/apache2/access.log`. |
 | Web: `… requests skipped: the log shows Cloudflare's addresses` | The website is behind Cloudflare, and the web server logs Cloudflare's addresses instead of your visitors'. Set up nginx's `real_ip` or Apache's `mod_remoteip` as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/), then restart sneechbot. |
 | Mail: `no such file` | There's no `/var/log/mail.log` (Debian 12+, no `rsyslog`). Set `sources.mail.mode: journald` (systemd install). If the server doesn't run a mail server, set `sources.mail.enabled: false`. |
@@ -59,6 +59,7 @@ Work through these in order:
 ## Reporting is paused
 
 The dashboard shows a **Reporting paused** banner with the reason:
+- **AbuseIPDB can't be reached:** sneechbot tries again at least once an hour, and queued reports are kept for up to 48 hours. If it lasts, check that your server can reach it: `curl -I https://api.abuseipdb.com`.
 - **Daily budget or account quota used up:** sending resumes after the reset (00:00 UTC). Queued reports are kept. `sudo sneechbot verify report` shows your account's real limits; raise `max_reports_per_day` if it allows more.
 - **The API key was rejected:** check the key in the env file, then restart. `sudo sneechbot verify` tests it.
 

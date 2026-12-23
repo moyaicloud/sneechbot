@@ -21,7 +21,7 @@ abuseipdb:
   # going is reported once it has been active for max_wait.
   quiet_period: 6h
   max_wait: 24h
-  pending_max_age: 24h     # drop a report still unsent this long after max_wait (e.g. limits)
+  pending_max_age: 24h     # drop a report still unsent this long after max_wait (limits, outages)
   max_reports_per_day: 950 # the bot's own cap, under the free tier's 1,000 reports/day.
                            # `sneechbot verify report` shows your account's real limit
                            # (AbuseIPDB lists 3,000 a day for webmaster accounts).
@@ -66,7 +66,7 @@ sources:
     mode: file               # file (auth.log) | journald (systemd install only)
     path: /var/log/auth.log  # RHEL/Fedora: /var/log/secure
     journalctl: journalctl
-    from_start: false        # true = also read what is already in the file on first start
+    from_start: false        # true = the first start also reads what is already in the file
     threshold: 5             # failed logins ...
     window: 10m              # ... within this window trigger a report
     daily_threshold: 20      # slow attackers: failed logins in 24 hours (0 = off)

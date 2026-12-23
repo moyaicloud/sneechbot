@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +347,33 @@ func TestDetailParts(t *testing.T) {
 		if got := detailParts(tc.in); got.Main != tc.main || got.UA != tc.ua {
 			t.Errorf("detailParts(%q) = %+v", tc.in, got)
 		}
+	}
+}
+
+// Each number in the table view of "Events per hour" is under its heading.
+func TestHourlyTable(t *testing.T) {
+	s, st := newServer(t, "")
+	for i, src := range SeriesOrder {
+		for range i + 1 { // 1 ssh, 2 fail2ban, ...
+			if err := st.InsertEvent(context.Background(), event.Event{Time: now, Source: src,
+				IP: netip.MustParseAddr("45.135.232.90"), Kind: event.KindProbe}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	_, body := get(t, s, "/")
+	_, table, _ := strings.Cut(body, `id="tv-hourly"`)
+	table, _, _ = strings.Cut(table, "</table>")
+	cells := func(html, tag string) (out []string) {
+		for _, m := range regexp.MustCompile(`<`+tag+`\b[^>]*>([^<]*)`).FindAllStringSubmatch(html, -1) {
+			out = append(out, m[1])
+		}
+		return out
+	}
+	heads := strings.Join(cells(table, "th"), " | ")
+	last := strings.Join(cells(table[strings.LastIndex(table, "<tr"):], "td"), " | ")
+	if heads != "Hour (UTC) | ssh | fail2ban | honeypot | ufw | web | mail | Total" ||
+		last != "Dec 3 14:00 | 1 | 2 | 3 | 4 | 5 | 6 | 21" {
+		t.Errorf("headings: %s\nlast row: %s", heads, last)
 	}
 }

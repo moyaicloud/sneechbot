@@ -2,6 +2,8 @@ package reporter
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,7 +27,10 @@ type fakeAPI struct {
 	reports []string
 	times   []time.Time
 	err     error
+	broken  string // an address for which every report fails
 	checks  int
+
+	checkErr error
 }
 
 func (f *fakeAPI) Report(_ context.Context, ip string, cats []int, comment string, ts time.Time) (*abuseipdb.ReportResult, error) {
@@ -34,6 +39,9 @@ func (f *fakeAPI) Report(_ context.Context, ip string, cats []int, comment strin
 	f.calls++
 	if f.err != nil {
 		return nil, f.err
+	}
+	if ip == f.broken {
+		return nil, &abuseipdb.APIError{Status: 500, Detail: "internal error"}
 	}
 	f.times = append(f.times, ts)
 	f.reports = append(f.reports, ip+" "+abuseipdb.JoinCategories(cats)+" "+comment)
@@ -44,6 +52,9 @@ func (f *fakeAPI) Check(_ context.Context, ip string, _ int) (*abuseipdb.CheckRe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.checks++
+	if f.checkErr != nil {
+		return nil, f.checkErr
+	}
 	return &abuseipdb.CheckResult{IPAddress: ip, AbuseConfidenceScore: 99, CountryCode: "NL", ISP: "Example Hosting"}, nil
 }
 
@@ -76,8 +87,13 @@ const attacker = "45.135.232.10"
 
 func trigger(t *testing.T, r *Reporter, st *store.Store, clk *clock, src string, cats ...int) {
 	t.Helper()
+	triggerIP(t, r, st, clk, attacker, src, cats...)
+}
+
+func triggerIP(t *testing.T, r *Reporter, st *store.Store, clk *clock, addr, src string, cats ...int) {
+	t.Helper()
 	ctx := context.Background()
-	ip := netip.MustParseAddr(attacker)
+	ip := netip.MustParseAddr(addr)
 	if err := st.InsertEvent(ctx, event.Event{Time: clk.now(), IP: ip, Source: src, Kind: event.KindInvalidUser, Username: "admin"}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,18 +202,125 @@ func TestDailyLimitPauses(t *testing.T) {
 	}
 }
 
-func TestRetryThenFail(t *testing.T) {
+// process works like Run for the given time.
+func process(t *testing.T, r *Reporter, clk *clock, d time.Duration) {
+	t.Helper()
+	for end := clk.now().Add(d); clk.now().Before(end); clk.add(5 * time.Second) {
+		if err := r.ProcessDue(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// AbuseIPDB is down for 20 hours: the tries get rarer, nothing is given up,
+// and everything goes out afterwards.
+func TestOutage(t *testing.T) {
 	r, st, api, clk := setup(t, false)
-	api.err = &abuseipdb.APIError{Status: 502, Detail: "bad gateway"}
-	trigger(t, r, st, clk, "ssh", 18)
-	clk.add(3 * time.Minute)
-	for i := 0; i < maxRetries; i++ {
-		_ = r.ProcessDue(context.Background())
-		clk.add(time.Hour)
+	withDefaultWaits(r)
+	for _, ip := range []string{attacker, "45.135.232.11", "45.135.232.12"} {
+		triggerIP(t, r, st, clk, ip, "ssh", 18)
+	}
+	clk.add(6*time.Hour + time.Minute)
+	down := clk.now()
+	api.err = errors.New("dial tcp: lookup api.abuseipdb.com: no such host")
+	process(t, r, clk, 20*time.Hour)
+	// After 30s, 1m, 2m, 4m, 8m, 16m and 32m, once an hour.
+	if api.calls != 26 {
+		t.Errorf("%d tries in 20 hours, want 26", api.calls)
+	}
+	s := r.Status()
+	if !s.UnreachableSince.Equal(down) || !strings.Contains(s.PauseReason, "can't be reached") {
+		t.Errorf("status = %+v", s)
+	}
+	api.err = nil
+	process(t, r, clk, time.Hour)
+	if len(api.reports) != 3 {
+		t.Fatalf("sent %d of 3 reports after the outage", len(api.reports))
+	}
+	if s := r.Status(); !s.UnreachableSince.IsZero() || !s.PausedUntil.IsZero() {
+		t.Errorf("status after the outage = %+v", s)
+	}
+}
+
+// One report that AbuseIPDB always answers with an error holds up nobody,
+// and expires in the end.
+func TestOneFailingReport(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	withDefaultWaits(r)
+	api.broken = attacker
+	triggerIP(t, r, st, clk, attacker, "ssh", 18)
+	clk.add(time.Second)
+	triggerIP(t, r, st, clk, "45.135.232.11", "ssh", 18)
+	clk.add(6*time.Hour + time.Second)
+	process(t, r, clk, time.Minute)
+	if len(api.reports) != 1 {
+		t.Fatalf("the other report was not sent within a minute: %v", api.reports)
+	}
+	process(t, r, clk, 43*time.Hour)
+	if api.calls > 60 {
+		t.Errorf("%d tries", api.calls)
 	}
 	reps, _ := st.ReportsForIP(context.Background(), attacker)
-	if reps[0].Status != store.StatusFailed || reps[0].Retries != maxRetries-1 {
-		t.Fatalf("row = %+v", reps[0])
+	if reps[0].Status != store.StatusExpired || !strings.Contains(reps[0].Error, "HTTP 500") {
+		t.Fatalf("report = %+v", reps[0])
+	}
+}
+
+// Activity from an old log is over long ago, but its report waits a moment:
+// the rest of the log is still being read.
+func TestOldActivity(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	withDefaultWaits(r)
+	now := clk.now()
+	clk.t = now.Add(-10 * time.Hour)
+	ip := netip.MustParseAddr(attacker)
+	ev := event.Event{Time: clk.now(), IP: ip, Source: "ssh", Kind: event.KindAuthFail}
+	if err := st.InsertEvent(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	trig := &detect.Trigger{IP: ip, Source: "ssh", Categories: []int{18}, Time: clk.now()}
+	clk.t = now
+	if err := r.Trigger(context.Background(), trig); err != nil {
+		t.Fatal(err)
+	}
+	process(t, r, clk, 50*time.Second)
+	if len(api.reports) != 0 {
+		t.Fatal("sent at once")
+	}
+	process(t, r, clk, 20*time.Second)
+	if len(api.reports) != 1 || !api.times[0].Equal(now.Add(-10*time.Hour)) {
+		t.Fatalf("reports = %v at %v", api.reports, api.times)
+	}
+}
+
+// Lookups wait during an outage too.
+func TestLookupsDuringOutage(t *testing.T) {
+	r, st, api, clk := setup(t, true)
+	ctx := context.Background()
+	for i := range 10 {
+		triggerIP(t, r, st, clk, fmt.Sprintf("45.135.232.%d", 20+i), "ssh", 18)
+	}
+	clk.add(3 * time.Minute)
+	_ = r.ProcessDue(ctx)
+	api.checkErr = errors.New("connection refused")
+	for end := clk.now().Add(3 * time.Hour); clk.now().Before(end); clk.add(15 * time.Second) {
+		if err := r.EnrichOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if api.checks > 10 {
+		t.Errorf("%d lookups in 3 hours without an answer", api.checks)
+	}
+	api.checkErr = nil
+	api.checks = 0
+	clk.add(time.Hour)
+	for range 3 {
+		if err := r.EnrichOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if api.checks != 10 {
+		t.Errorf("%d of 10 addresses looked up after the outage", api.checks)
 	}
 }
 

@@ -53,6 +53,7 @@ type window struct {
 	keys  []string // distinct ports or keys, at most the rule's MinPorts
 	cats  []int
 	fired bool
+	sweep int // the detector's sweep count when it last changed
 }
 
 // Detector counts events per address and rule. It is safe for concurrent
@@ -65,6 +66,7 @@ type Detector struct {
 	maxTracked   int
 	state        map[key]*window
 	lastSweep    time.Time
+	sweeps       int
 	lastEvict    time.Time
 	Ignored      uint64 // events from ignored addresses
 	Untracked    uint64 // events not counted because the table was full
@@ -153,7 +155,7 @@ func (d *Detector) Observe(ev event.Event) *Trigger {
 		d.state[k] = w
 	}
 	w.count++
-	w.last = ev.Time
+	w.last, w.sweep = ev.Time, d.sweeps
 	if r.MinPorts > 0 && len(w.keys) < r.MinPorts {
 		k := ev.Key
 		if k == "" && ev.Port > 0 {
@@ -235,10 +237,14 @@ func (d *Detector) evictStale(now time.Time) {
 	}
 }
 
+// sweep drops windows that are over. One that changed since the last sweep
+// stays: its events may come from an old log that is being read right now,
+// while others happen live.
 func (d *Detector) sweep(now time.Time) {
 	d.lastSweep = now
+	d.sweeps++
 	for k, w := range d.state {
-		if r, ok := d.rules[k.rule]; !ok || now.Sub(w.start) > r.Window {
+		if r, ok := d.rules[k.rule]; !ok || now.Sub(w.start) > r.Window && w.sweep < d.sweeps-1 {
 			delete(d.state, k)
 		}
 	}

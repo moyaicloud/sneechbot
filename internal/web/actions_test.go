@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
 type fakeActions struct{ calls []string }
@@ -26,6 +29,15 @@ func (f *fakeActions) SendNow(_ context.Context, id int64) (bool, error) {
 }
 func (f *fakeActions) Cancel(_ context.Context, id int64) (bool, error) {
 	f.calls = append(f.calls, "cancel")
+	return id == 1, nil
+}
+
+func (f *fakeActions) ThatWasMe(_ context.Context, id int64) (bool, error) {
+	f.calls = append(f.calls, "was-me")
+	return id == 1, nil
+}
+func (f *fakeActions) NotMe(_ context.Context, id int64) (bool, error) {
+	f.calls = append(f.calls, "not-me")
 	return id == 1, nil
 }
 
@@ -64,7 +76,13 @@ func TestActions(t *testing.T) {
 	if rec := post(s, "/actions/cancel", form("id", "2"), nil); rec.Code != http.StatusConflict {
 		t.Fatalf("cancel of a report no longer queued: %d", rec.Code)
 	}
-	want := []string{"ignore 45.135.232.10 office", "unignore 45.135.232.10", "send", "cancel"}
+	if rec := post(s, "/actions/was-me", form("id", "1"), nil); rec.Code != http.StatusSeeOther {
+		t.Fatalf("that was me: %d", rec.Code)
+	}
+	if rec := post(s, "/actions/not-me", form("id", "2"), nil); rec.Code != http.StatusConflict {
+		t.Fatalf("not me, answered already: %d", rec.Code)
+	}
+	want := []string{"ignore 45.135.232.10 office", "unignore 45.135.232.10", "send", "cancel", "was-me", "not-me"}
 	if strings.Join(fa.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %q", fa.calls)
 	}
@@ -150,5 +168,61 @@ func TestActionsNeedLogin(t *testing.T) {
 	rec := post(s, "/actions/ignore", url.Values{"ip": {"45.135.232.10"}, "csrf": {s.csrfToken()}}, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status %d, want 401", rec.Code)
+	}
+}
+
+// A possible break-in shows on every page, with two answers and, on the
+// address page, what to do.
+func TestBreakInBanner(t *testing.T) {
+	s, st := newServer(t, "")
+	seed(t, st)
+	s.d.Actions = &fakeActions{}
+	ctx := context.Background()
+	if _, err := st.AddBreakIn(ctx, "45.135.232.99", "ssh", "after 34 failed logins within 24 hours", now.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range []string{"/", "/ips", "/allowlist", "/ip/45.135.232.99", "/nonexistent"} {
+		_, body := get(t, s, page)
+		for _, want := range []string{"Possible break-in", "45.135.232.99", "logged in over SSH", "5m ago",
+			"after 34 failed logins within 24 hours", `action="/actions/was-me"`, `action="/actions/not-me"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: missing %q", page, want)
+			}
+		}
+	}
+	// The command follows where the SSH log is; the owner sees no account name here.
+	_, body := get(t, s, "/ip/45.135.232.99")
+	if want := "sudo zgrep -h &#39;Accepted .* from 45.135.232.99 &#39; /var/log/auth.log*"; !strings.Contains(body, want) {
+		t.Errorf("address page has no command to find the account (%s)", want)
+	}
+	s.d.Cfg.Sources.SSH.Mode = "journald"
+	if _, body = get(t, s, "/ip/45.135.232.99"); !strings.Contains(body, "sudo journalctl -t sshd -t sshd-session | grep") {
+		t.Error("journald command missing")
+	}
+
+	// Open to the internet without a login: the warning, but no buttons.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Cf-Ray", "8f1a-VIE")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if b := rec.Body.String(); !strings.Contains(b, "Possible break-in") || strings.Contains(b, "/actions/") {
+		t.Error("on an open dashboard: want the warning without buttons")
+	}
+
+	bs, _ := st.OpenBreakIns(ctx, 10)
+	if _, err := st.AnswerBreakIn(ctx, bs[0].ID, store.BreakInNotMe, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, body = get(t, s, "/"); strings.Contains(body, "Possible break-in") {
+		t.Error("the warning is still shown after the answer")
+	}
+	if _, body = get(t, s, "/ip/45.135.232.99"); !strings.Contains(body, "sudo passwd") {
+		t.Error("the steps are gone after answering Not me")
+	}
+	if _, err := st.AddBreakIn(ctx, "45.135.232.98", "mail", "after 12 failed logins within 24 hours", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, body = get(t, s, "/ip/45.135.232.98"); !strings.Contains(body, "logged in to your mail server") || !strings.Contains(body, "mailbox") {
+		t.Error("mail break-in is described as SSH")
 	}
 }

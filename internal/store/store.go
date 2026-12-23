@@ -120,6 +120,38 @@ var migrations = []string{
 			ELSE COALESCE(NULLIF(trim(replace(',' || categories || ',', ',14,', ','), ','), ''), categories) END,
 		sources = trim(replace(',' || sources || ',', ',ufw,', ','), ',')
 	 WHERE status = 'pending' AND ',' || sources || ',' LIKE '%,ufw,%';`,
+
+	// 4: possible break-ins. Older versions trusted every address that
+	// logged in, even one that had just guessed the password; those are
+	// looked at again here.
+	`CREATE TABLE break_ins (
+		id        INTEGER PRIMARY KEY,
+		ip        TEXT    NOT NULL,
+		source    TEXT    NOT NULL,
+		reason    TEXT    NOT NULL,
+		logins    INTEGER NOT NULL DEFAULT 1,
+		first_at  INTEGER NOT NULL,
+		last_at   INTEGER NOT NULL,
+		answer    TEXT    NOT NULL DEFAULT '',
+		closed_at INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE UNIQUE INDEX break_ins_one_open ON break_ins(ip) WHERE answer = '';
+	CREATE INDEX break_ins_ip ON break_ins(ip, id);
+
+	INSERT INTO break_ins(ip, source, reason, first_at, last_at)
+		SELECT ip, substr(reason, 7),
+			CASE WHEN failures >= 10 THEN 'after ' || failures || ' failed logins within 24 hours'
+				ELSE 'from an address that had just been reported' END,
+			created_at, updated_at
+		FROM (SELECT a.*,
+				(SELECT COUNT(*) FROM events e WHERE e.ip = a.ip AND e.ts BETWEEN a.created_at - 86400 AND a.created_at
+					AND e.source IN ('ssh', 'mail') AND e.kind IN ('auth_fail', 'invalid_user')
+					AND e.detail != 'authentication abandoned') AS failures,
+				(SELECT COUNT(*) FROM reports r WHERE r.ip = a.ip AND r.status IN ('sent', 'dry_run')
+					AND r.sent_at BETWEEN a.created_at - 2592000 AND a.created_at) AS reported
+			FROM allowlist a WHERE a.reason LIKE 'login:%')
+		WHERE failures >= 10 OR reported > 0;
+	DELETE FROM allowlist WHERE ip IN (SELECT ip FROM break_ins);`,
 }
 
 // Store wraps the SQLite database.
@@ -541,7 +573,6 @@ func (s *Store) FinishReport(ctx context.Context, id int64, f Finish) error {
 	return err
 }
 
-// Reschedule records a failed attempt and moves the due time.
 // Postpone moves a pending report's due time (the address is still
 // active) and records when it was last seen. Retries are untouched.
 func (s *Store) Postpone(ctx context.Context, id int64, due, lastSeen time.Time) error {
@@ -551,6 +582,7 @@ func (s *Store) Postpone(ctx context.Context, id int64, due, lastSeen time.Time)
 	return err
 }
 
+// Reschedule records a failed attempt and moves the due time.
 func (s *Store) Reschedule(ctx context.Context, id int64, retries int, due time.Time, errMsg string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE reports SET retries = ?, due_at = ?, error = ? WHERE id = ? AND status = 'pending'`,
@@ -741,8 +773,6 @@ func (s *Store) Quotas(ctx context.Context) (map[string]QuotaRow, error) {
 
 // ---- maintenance ----
 
-// Prune deletes events older than eventsBefore and finished reports older
-// than reportsBefore.
 // PruneSourceEvents deletes events from source older than before. Used to
 // keep high-volume sources (the firewall) for less time than the others.
 func (s *Store) PruneSourceEvents(ctx context.Context, source string, before time.Time) (int64, error) {
@@ -753,6 +783,8 @@ func (s *Store) PruneSourceEvents(ctx context.Context, source string, before tim
 	return res.RowsAffected()
 }
 
+// Prune deletes events older than eventsBefore, and finished reports and
+// answered break-ins older than reportsBefore.
 func (s *Store) Prune(ctx context.Context, eventsBefore, reportsBefore time.Time) (events, reports int64, err error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE ts < ?`, unix(eventsBefore))
 	if err != nil {
@@ -765,6 +797,10 @@ func (s *Store) Prune(ctx context.Context, eventsBefore, reportsBefore time.Time
 		return events, 0, err
 	}
 	reports, _ = res.RowsAffected()
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM break_ins WHERE answer != '' AND closed_at < ?`, unix(reportsBefore)); err != nil {
+		return events, reports, err
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`DELETE FROM ip_info WHERE ip NOT IN (SELECT DISTINCT ip FROM reports)`); err != nil {
 		return events, reports, err

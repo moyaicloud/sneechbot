@@ -96,6 +96,71 @@ func TestMigrateDropsFirewallFromQueue(t *testing.T) {
 	}
 }
 
+// Version 2 trusted every address that logged in, even one that had just
+// guessed the password. The upgrade looks at them again.
+func TestMigrateRechecksTrustedLogins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(migrations[0])
+	exec(migrations[1])
+	exec(`PRAGMA user_version = 2`)
+	login := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+	entry := func(ip, reason string) {
+		exec(`INSERT INTO allowlist(ip, reason, created_at, updated_at, expires_at) VALUES(?, ?, ?, ?, ?)`,
+			ip, reason, unix(login), unix(login.Add(time.Hour)), unix(login.Add(30*24*time.Hour)))
+	}
+	fails := func(ip string, n int, detail string) {
+		for i := 1; i <= n; i++ {
+			exec(`INSERT INTO events(ts, ip, source, kind, detail) VALUES(?, ?, 'ssh', 'auth_fail', ?)`,
+				unix(login.Add(-time.Duration(i)*time.Minute)), ip, detail)
+		}
+	}
+	entry("45.135.232.1", "login:ssh") // a guessed password
+	fails("45.135.232.1", 34, "failed login")
+	entry("45.135.232.2", "login:ssh") // the owner, after 3 typos
+	fails("45.135.232.2", 3, "failed login")
+	entry("45.135.232.3", "login:mail") // reported the day before it logged in
+	exec(`INSERT INTO reports(ip, status, categories, sources, first_seen, last_seen, due_at, created_at, sent_at)
+		VALUES('45.135.232.3', 'sent', '18', 'mail', 1, 1, 1, 1, ?)`, unix(login.Add(-24*time.Hour)))
+	entry("45.135.232.4", "manual") // ignored by the owner: stays
+	fails("45.135.232.4", 50, "failed login")
+	entry("45.135.232.5", "login:ssh") // a backup job with a broken key
+	fails("45.135.232.5", 50, "authentication abandoned")
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	bs, err := s.OpenBreakIns(ctx, 10)
+	if err != nil || len(bs) != 2 {
+		t.Fatalf("break-ins = %+v, %v", bs, err)
+	}
+	got := map[string]BreakIn{bs[0].IP: bs[0], bs[1].IP: bs[1]}
+	if b := got["45.135.232.1"]; b.Source != "ssh" || b.Reason != "after 34 failed logins within 24 hours" ||
+		!b.FirstAt.Equal(login) || !b.LastAt.Equal(login.Add(time.Hour)) || b.Logins != 1 {
+		t.Errorf("guessed password: %+v", b)
+	}
+	if b := got["45.135.232.3"]; b.Source != "mail" || b.Reason != "from an address that had just been reported" {
+		t.Errorf("reported address: %+v", b)
+	}
+	left, _ := s.AllowlistList(ctx, login, "", 10)
+	if len(left) != 3 {
+		t.Errorf("allowlist after the upgrade = %+v", left)
+	}
+}
+
 func TestAllowlistRules(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()

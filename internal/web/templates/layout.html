@@ -29,6 +29,16 @@
   Add a Cloudflare Access application for this hostname, or set <code>SNEECHBOT_WEB_PASSWORD</code>. See <code>docs/cloudflare-tunnel.md</code>.
 </div>
 {{end}}
+{{range .BreakIns}}
+<div class="banner banner-critical" role="alert">
+  <strong class="status status-critical">Possible break-in</strong>
+  <a class="mono" href="/ip/{{.IP}}">{{.IP}}</a> logged in {{loginVia .Source}} <span title="{{ts .LastAt}}">{{ago .LastAt}}</span>, {{.Reason}}{{if gt .Logins 1}} ({{comma .Logins}} logins so far){{end}}. If that wasn't you, someone else can use your server: <a href="/ip/{{.IP}}#break-in">what to do</a>.
+  {{if $.CanAct}}<div class="action-row">
+    <form class="inline-form" method="post" action="/actions/was-me">{{template "formhidden" $}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn" type="submit">That was me</button></form>
+    <form class="inline-form" method="post" action="/actions/not-me">{{template "formhidden" $}}<input type="hidden" name="id" value="{{.ID}}"><button class="btn" type="submit">Not me</button></form>
+  </div>{{end}}
+</div>
+{{end}}
 {{template "content" .}}
 </main>
 <footer class="foot">

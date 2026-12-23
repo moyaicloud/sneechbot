@@ -30,9 +30,13 @@ const (
 	KindProbe       = "probe"         // honeypot connection that sent data
 	KindLogin       = "login_attempt" // credentials typed at a honeypot login prompt
 	KindBlocked     = "blocked"       // new connection attempt blocked by the firewall
-	KindLoginOK     = "login_ok"      // successful login: the address is trusted, not reported
+	KindLoginOK     = "login_ok"      // successful login: usually the owner (see app.handleLogin)
 	KindExploit     = "exploit"       // an exploit attempt or attack tool (web, HTTP decoy)
 )
+
+// DetailAbandoned is the Detail of a KindAuthFail event for a connection that
+// gave up before trying a password.
+const DetailAbandoned = "authentication abandoned"
 
 // Rules group events for threshold counting in the detector. Firewall events
 // have none: a blocked packet never became a connection, and AbuseIPDB accepts
@@ -60,6 +64,9 @@ type Event struct {
 	// Key, when set, is what "distinct" counting counts instead of Port,
 	// e.g. the path of a web probe.
 	Key string
+	// ByPassword is set on a KindLoginOK event when a password was used. An
+	// attacker can guess a password, but not a key.
+	ByPassword bool
 }
 
 // Emit sends ev on ch without blocking. It reports false when the channel is

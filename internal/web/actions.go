@@ -20,6 +20,9 @@ type Actions interface {
 	Unignore(ctx context.Context, ip netip.Addr) error
 	SendNow(ctx context.Context, id int64) (bool, error)
 	Cancel(ctx context.Context, id int64) (bool, error)
+	// ThatWasMe and NotMe answer a possible break-in.
+	ThatWasMe(ctx context.Context, id int64) (bool, error)
+	NotMe(ctx context.Context, id int64) (bool, error)
 }
 
 // csrfLabel is what the per-process key signs to make the form token.
@@ -151,29 +154,25 @@ func (s *Server) routeActions() {
 		}
 		return 0, ""
 	}))
-	s.mux.HandleFunc("POST /actions/send", s.action(func(r *http.Request) (int, string) {
-		id, ok := formID(r)
-		if !ok {
-			return http.StatusBadRequest, "Unknown report."
-		}
-		if done, err := s.d.Actions.SendNow(r.Context(), id); err != nil {
-			return http.StatusInternalServerError, "Could not send the report: " + err.Error()
-		} else if !done {
-			return http.StatusConflict, "That report is no longer queued."
-		}
-		return 0, ""
-	}))
-	s.mux.HandleFunc("POST /actions/cancel", s.action(func(r *http.Request) (int, string) {
-		id, ok := formID(r)
-		if !ok {
-			return http.StatusBadRequest, "Unknown report."
-		}
-		if done, err := s.d.Actions.Cancel(r.Context(), id); err != nil {
-			return http.StatusInternalServerError, "Could not cancel the report: " + err.Error()
-		} else if !done {
-			return http.StatusConflict, "That report is no longer queued."
-		}
-		return 0, ""
-	}))
+	// byID handles an action on one row, which may be gone already.
+	byID := func(do func(Actions, context.Context, int64) (bool, error), failed, gone string) http.HandlerFunc {
+		return s.action(func(r *http.Request) (int, string) {
+			id, ok := formID(r)
+			if !ok {
+				return http.StatusBadRequest, "The form is missing what to act on."
+			}
+			if done, err := do(s.d.Actions, r.Context(), id); err != nil {
+				return http.StatusInternalServerError, failed + ": " + err.Error()
+			} else if !done {
+				return http.StatusConflict, gone
+			}
+			return 0, ""
+		})
+	}
+	const noReport, answered = "That report is no longer queued.", "That warning has already been answered."
+	s.mux.HandleFunc("POST /actions/send", byID(Actions.SendNow, "Could not send the report", noReport))
+	s.mux.HandleFunc("POST /actions/cancel", byID(Actions.Cancel, "Could not cancel the report", noReport))
+	s.mux.HandleFunc("POST /actions/was-me", byID(Actions.ThatWasMe, "Could not trust the address", answered))
+	s.mux.HandleFunc("POST /actions/not-me", byID(Actions.NotMe, "Could not save the answer", answered))
 	s.mux.HandleFunc("GET /allowlist", s.allowlist)
 }

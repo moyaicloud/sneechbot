@@ -451,7 +451,7 @@ Go through these, using your notes:
 
 **a) Keep `dry_run: true` for now.** In a dry run, sneechbot detects and records everything but sends nothing; you'll switch it off in step 11.
 
-**b) Never report yourself.** sneechbot already trusts every address that logs in successfully over SSH (or to your mail server), so mistyping your own password never gets you reported. Still, under `ignore`, add your home IP, office or VPN ranges, and any monitoring service that connects to your server:
+**b) Never report yourself.** sneechbot already trusts every address that logs in successfully over SSH (or to your mail server), so mistyping your own password a few times never gets you reported. Still, under `ignore`, add your home IP, office or VPN ranges, and any monitoring service that connects to your server:
 
 ```yaml
 ignore:
@@ -576,6 +576,8 @@ If one is **Down**, its message says why. The most common one is *"the firewall 
 Events arrive within minutes to hours, depending on how busy your server is.
 
 **Check Recent successful logins** on the overview. It lists every address that logged in over SSH or to your mail server, and that sneechbot therefore trusts. Your own address should be there, from the SSH session you're using. **An address you don't recognise means someone else logged in.**
+
+**A red "Possible break-in" warning** means an address logged in with a password right after it behaved like an attacker. Press **That was me** if it was you. If not, press **Not me** and follow the steps on the address's page, which are also in [troubleshooting.md](troubleshooting.md#someone-broke-in).
 
 **The dashboard has buttons for fixing things** without editing the config:
 - on an address's page, **Never report this address** (with an optional note) ignores it from then on, and **Stop ignoring this address** undoes that;

@@ -348,6 +348,24 @@ func TestLoginEventIsNeverCounted(t *testing.T) {
 	}
 }
 
+// Only a login with something an attacker can guess counts as a password login.
+func TestLoginByPassword(t *testing.T) {
+	for method, want := range map[string]bool{
+		"password": true, "keyboard-interactive/pam": true,
+		"publickey": false, "hostbased": false, "gssapi-with-mic": false,
+	} {
+		ev, ok := ParseSSHMessage("Accepted "+method+" for deploy from 198.51.100.4 port 50000 ssh2", sshCfg())
+		if !ok || ev.Kind != event.KindLoginOK || ev.ByPassword != want {
+			t.Errorf("%s: ok=%v by password=%v, want %v", method, ok, ev.ByPassword, want)
+		}
+	}
+	mailCfg := config.Default().Sources.Mail
+	ev, ok := ParseMailLine("Dec  3 14:02:16 mx dovecot: imap-login: Login: user=<a@example.com>, method=PLAIN, rip=198.51.100.5, lip=203.0.113.5, TLS", &mailCfg)
+	if !ok || !ev.ByPassword {
+		t.Errorf("mail login: ok=%v %+v", ok, ev)
+	}
+}
+
 func TestHTTPDecoy(t *testing.T) {
 	port := freePort(t)
 	cfg := config.Default().Sources.Honeypot

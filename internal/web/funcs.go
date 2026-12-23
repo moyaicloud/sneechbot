@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
+	"github.com/moyaicloud/sneechbot/internal/event"
 	"github.com/moyaicloud/sneechbot/internal/ports"
 	"github.com/moyaicloud/sneechbot/internal/sources"
 )
@@ -21,6 +22,7 @@ func (s *Server) funcs() template.FuncMap {
 		"portLabel":     s.portLabel,
 		"eventPort":     s.eventPort,
 		"allowReason":   allowReason,
+		"loginVia":      loginVia,
 		"ago":           func(t time.Time) string { return ago(t, s.d.Now()) },
 		"after":         func(t time.Time) bool { return t.After(s.d.Now()) },
 		"ts":            fmtTime,
@@ -272,6 +274,14 @@ func allowReason(reason string) string {
 		return "mail login"
 	}
 	return reason
+}
+
+// loginVia says how an address logged in: "logged in over SSH".
+func loginVia(source string) string {
+	if source == event.SourceMail {
+		return "to your mail server"
+	}
+	return "over SSH"
 }
 
 // eventPort labels an event's port: the decoy's name for the honeypot, the

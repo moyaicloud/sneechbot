@@ -34,13 +34,12 @@ var sshRules = []struct {
 }{
 	{regexp.MustCompile(`^Invalid user (.*?) from (\S+)(?: port \d+)?\s*$`), event.KindInvalidUser, 1, 2, "invalid user"},
 	{regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam|none) for (\S+) from (\S+) port \d+ ssh2`), event.KindAuthFail, 0, 2, "failed login"},
-	{regexp.MustCompile(`^(?:Connection closed by|Disconnected from) authenticating user \S* (\S+) port \d+ \[preauth\]`), event.KindAuthFail, 0, 1, "authentication abandoned"},
+	{regexp.MustCompile(`^(?:Connection closed by|Disconnected from) authenticating user \S* (\S+) port \d+ \[preauth\]`), event.KindAuthFail, 0, 1, event.DetailAbandoned},
 	// Greedy ".*" so an attacker-chosen username containing " from X port N"
 	// cannot make us blame X: sshd's own " from IP port N" is always last.
 	{regexp.MustCompile(`maximum authentication attempts exceeded for .* from (\S+) port \d+ ssh2`), event.KindAuthFail, 0, 1, "too many authentication attempts"},
-	// A successful login: the address is trusted (see trust: in the config).
-	// The account name is valid by definition, so it cannot contain a space
-	// and cannot carry a fake " from X".
+	// A successful login. The account name is valid by definition, so it
+	// cannot contain a space and cannot carry a fake " from X".
 	{regexp.MustCompile(`^Accepted (?:password|publickey|keyboard-interactive/pam|hostbased|gssapi-with-mic) for \S+ from (\S+) port \d+ ssh2`), event.KindLoginOK, 0, 1, "logged in"},
 	{regexp.MustCompile(`^Did not receive identification string from (\S+)`), event.KindScan, 0, 1, "no SSH identification string"},
 	{regexp.MustCompile(`^banner exchange: Connection from (\S+) port \d+: invalid format`), event.KindScan, 0, 1, "invalid SSH banner"},
@@ -72,7 +71,9 @@ func ParseSSHMessage(msg string, cfg *config.SSH) (event.Event, bool) {
 		}
 		switch r.kind {
 		case event.KindLoginOK:
-			return ev, true // no rule, no categories: it is never counted
+			// No rule, no categories: it is never counted.
+			ev.ByPassword = strings.HasPrefix(msg, "Accepted password ") || strings.HasPrefix(msg, "Accepted keyboard-interactive")
+			return ev, true
 		case event.KindScan:
 			ev.Rule, ev.Categories = event.RuleSSHScan, cfg.ScanCategories
 		default:

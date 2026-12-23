@@ -197,6 +197,7 @@ type layout struct {
 	Uptime   string
 	Now      time.Time
 	Reporter reporter.Status
+	BreakIns []store.BreakIn // unanswered warnings, shown on every page
 }
 
 func (s *Server) base(r *http.Request, title, nav string) layout {
@@ -206,7 +207,16 @@ func (s *Server) base(r *http.Request, title, nav string) layout {
 	if r != nil && r.Method == http.MethodGet {
 		back = r.URL.RequestURI()
 	}
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	breakIns, err := s.d.Store.OpenBreakIns(ctx, 5)
+	if err != nil && ctx.Err() == nil {
+		s.d.Logger.Error("dashboard: read break-in warnings", "err", err)
+	}
 	return layout{
+		BreakIns: breakIns,
 		CanAct:   canAct,
 		CSRF:     s.csrfToken(),
 		Back:     back,
@@ -542,6 +552,26 @@ type ipPage struct {
 	// Blocked: the firewall blocked connections from this address. They are
 	// listed but never reported.
 	Blocked bool
+	// BreakIn is set when the address logged in and it may not have been
+	// the owner; FindLogin is a command that shows the account it used.
+	BreakIn   *store.BreakIn
+	FindLogin string
+}
+
+// findLogin is a shell command that lists ip's successful logins with the
+// account names. Those are not stored: they are real accounts.
+func findLogin(c *config.Config, ip, source string) string {
+	if source == event.SourceMail {
+		cmd := `sudo zgrep -h 'sasl_username=\|Login: ' ` + c.Sources.Mail.Path + "*"
+		if c.Sources.Mail.Mode == "journald" {
+			cmd = `sudo journalctl -u 'postfix*' -u 'dovecot*' | grep 'sasl_username=\|Login: '`
+		}
+		return cmd + " | grep -F '" + ip + "'"
+	}
+	if c.Sources.SSH.Mode == "journald" {
+		return "sudo journalctl -t sshd -t sshd-session | grep 'Accepted .* from " + ip + " '"
+	}
+	return "sudo zgrep -h 'Accepted .* from " + ip + " ' " + c.Sources.SSH.Path + "*"
 }
 
 // reportRules describes the reporting thresholds of the enabled sources
@@ -608,7 +638,17 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 && p.Allowed == nil {
+	if p.BreakIn, err = s.d.Store.LatestBreakIn(ctx, ip); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if p.BreakIn != nil && p.BreakIn.Answer == store.BreakInMe {
+		p.BreakIn = nil
+	}
+	if p.BreakIn != nil {
+		p.FindLogin = findLogin(s.d.Cfg, ip, p.BreakIn.Source)
+	}
+	if p.Info == nil && len(p.Reports) == 0 && len(p.Events) == 0 && p.Allowed == nil && p.BreakIn == nil {
 		s.fail(w, r, http.StatusNotFound, "sneechbot has not seen "+ip+".")
 		return
 	}
@@ -709,7 +749,16 @@ func (s *Server) statsJSON(w http.ResponseWriter, r *http.Request) {
 		s.jsonError(w, err)
 		return
 	}
+	breakIns, err := s.d.Store.OpenBreakIns(ctx, 100)
+	if err != nil {
+		s.jsonError(w, err)
+		return
+	}
+	if breakIns == nil {
+		breakIns = []store.BreakIn{}
+	}
 	writeJSON(w, map[string]any{
+		"break_ins":  breakIns,
 		"version":    s.d.Version,
 		"started_at": s.d.StartedAt.UTC(),
 		"now":        now.UTC(),

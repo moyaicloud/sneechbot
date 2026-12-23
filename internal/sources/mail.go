@@ -30,8 +30,7 @@ var (
 )
 
 // ParseMailLine parses one mail server log line (or journal message):
-// failed logins become auth_fail events, successful ones login_ok, which
-// makes the address trusted.
+// failed logins become auth_fail events, successful ones login_ok.
 func ParseMailLine(line string, cfg *config.Mail) (event.Event, bool) {
 	ev := event.Event{Source: event.SourceMail}
 	switch {
@@ -76,6 +75,7 @@ func withIP(ev event.Event, s string, cfg *config.Mail) (event.Event, bool) {
 	if ev.Kind == event.KindAuthFail {
 		ev.Rule, ev.Categories = event.RuleMail, cfg.Categories
 	}
+	ev.ByPassword = ev.Kind == event.KindLoginOK
 	return ev, true
 }
 

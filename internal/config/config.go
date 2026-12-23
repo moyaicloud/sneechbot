@@ -87,6 +87,10 @@ type Trust struct {
 	SuccessfulLogins bool `yaml:"successful_logins"`
 	// Duration: how long the trust lasts after the last login.
 	Duration Duration `yaml:"duration"`
+	// MaxFailures: a password login after this many failed ones within 24
+	// hours looks like a guessed password. It earns no trust, and the
+	// dashboard warns of a possible break-in.
+	MaxFailures int `yaml:"max_failures"`
 }
 
 // Sources groups all detection sources.
@@ -259,7 +263,7 @@ func Default() *Config {
 			CheckMaxAgeDays:  90,
 			CommentSuffix:    "Automatically reported by sneechbot.",
 		},
-		Trust: Trust{SuccessfulLogins: true, Duration: Duration(30 * 24 * time.Hour)},
+		Trust: Trust{SuccessfulLogins: true, Duration: Duration(30 * 24 * time.Hour), MaxFailures: 10},
 		Sources: Sources{
 			SSH: SSH{
 				Enabled:          true,
@@ -512,8 +516,14 @@ func (c *Config) Validate() error {
 		checkCats(add, "sources.fail2ban.default_categories", f.DefaultCategories)
 	}
 
-	if d := c.Trust.Duration.D(); c.Trust.SuccessfulLogins && (d < time.Hour || d > 365*24*time.Hour) {
-		add("trust.duration must be between 1h and 8760h (365 days)")
+	if d := c.Trust.Duration.D(); d < time.Hour || d > 365*24*time.Hour {
+		if c.Trust.SuccessfulLogins {
+			add("trust.duration must be between 1h and 8760h (365 days)")
+		}
+		c.Trust.Duration = Default().Trust.Duration // still used by "That was me"
+	}
+	if c.Trust.MaxFailures < 1 {
+		add("trust.max_failures must be at least 1")
 	}
 
 	u := &c.Sources.UFW

@@ -27,6 +27,28 @@
 </div>
 {{end}}
 
+{{with .BreakIn}}
+<section class="card" id="break-in">
+  <h2>{{if .Open}}If this login wasn't yours{{else}}This login wasn't yours{{end}} <span class="sub">{{loginVia .Source}}, <span title="{{ts .LastAt}}">{{ago .LastAt}}</span>, {{.Reason}}</span></h2>
+  <p>Someone who isn't you knows a password on this server. Work through these steps now:</p>
+  <ol class="steps">
+    <li>Find out which account was used. sneechbot never stores account names, but the log has it:
+      <pre><code>{{$.FindLogin}}</code></pre></li>
+    {{if eq .Source "mail"}}
+    <li>Give that mailbox a new password. Until then the attacker can read its mail and send mail in its name.</li>
+    <li>Look in the mailbox for forwarding rules you didn't set up, and in the mail queue (<code>mailq</code>) for mail you didn't send.</li>
+    <li>If the same password is used anywhere else, change it there too.</li>
+    {{else}}
+    <li>Give that account a new password: <code>sudo passwd &lt;account&gt;</code>.</li>
+    <li>End its open sessions: <code>sudo pkill -KILL -u &lt;account&gt;</code>. If it's the account you're using yourself, this also ends your own session; just log in again.</li>
+    <li>Look for ways back in: keys you don't know in the account's <code>~/.ssh/authorized_keys</code>, users you don't know in <code>/etc/passwd</code>, and jobs you don't know in <code>sudo crontab -l -u &lt;account&gt;</code>.</li>
+    <li><strong>If the account was <code>root</code> or may use <code>sudo</code>,</strong> an attacker can hide anywhere. The only safe way is a new server: copy your data, reinstall, and change every password and key that was stored on the old one.</li>
+    <li>Then allow only SSH keys, so passwords can't be guessed any more. First make sure you can log in with a key yourself, then put <code>PasswordAuthentication no</code> in a new file <code>/etc/ssh/sshd_config.d/00-keys-only.conf</code> and run <code>sudo systemctl reload ssh</code>.</li>
+    {{end}}
+  </ol>
+</section>
+{{end}}
+
 <div class="grid-2">
   <section class="card">
     <h2>AbuseIPDB lookup</h2>

@@ -21,7 +21,8 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
   - a built-in honeypot on decoy ports, such as telnet, remote desktop and a fake web server.
 - **Reports only clear abuse** that [AbuseIPDB's rules](https://www.abuseipdb.com/reporting-policy) accept. Thresholds filter out noise: a single connection to one decoy port is never reported on its own, and connections your firewall blocked never are.
 - **One detailed report per attack.** It waits until the address has been quiet for 6 hours (at most 24), then sends the full picture: span, rates, usernames tried, ports, payloads and bans.
-- **Never reports you.** An address that logs in successfully over SSH or to your mail server is trusted for 30 days, so mistyping your own password never gets you reported.
+- **Never reports you.** An address that logs in successfully over SSH or to your mail server is trusted for 30 days, so mistyping your own password a few times never gets you reported.
+- **Notices a break-in.** A password login right after an attack, for example after 10 failed tries, looks like a guessed password. The address stays under suspicion, and every dashboard page warns you and says what to do.
 - **Safe by default:**
   - it starts in dry-run mode;
   - it never goes over your daily limits or your AbuseIPDB account's quota;

@@ -54,6 +54,8 @@ A single connection to one decoy port, or an ordinary 404 on your website, is re
 
 **Addresses that log in successfully are never reported.** A successful SSH or mail login trusts the address for 30 days. Its queued report is cancelled and its counts are reset, so mistyping your own password never gets your own IP reported. The dashboard lists these logins, and an address you can't place there means someone else logged in. The dashboard can also ignore any address by hand.
 
+**A login that looks like a guessed password earns no trust.** If an address logs in with a password after 10 failed logins or 5 different made-up usernames within 24 hours, or within 30 days of being reported, its report stays queued, and every dashboard page shows a **Possible break-in** warning. You answer it with **That was me** or **Not me**; see [configuration.md](configuration.md#trusting-successful-logins).
+
 **Each report waits until the attack is over**, so it can describe all of it:
 - it's sent once the address has been **quiet for 6 hours** (`quiet_period`);
 - an address that keeps going is reported once it has been **active for 24 hours** (`max_wait`, from its first event).
@@ -95,7 +97,7 @@ The events are counted as they're read from the database, so even a day of brute
 - **Unreportable addresses are skipped:** private, loopback, link-local, CGNAT and documentation addresses are never reported, and nor is anything under `ignore`.
 - **Usernames can't frame an innocent address.** They're chosen by the attacker, so the SSH parser always takes the IP from the part of the line sshd writes itself, and the Dovecot parser takes the `rip=` that Dovecot writes after the username. A username crafted to contain an address can't get that address reported.
 - **Cloudflare is never reported.** A website behind Cloudflare logs Cloudflare's addresses unless the web server restores visitors' real ones. Such requests are skipped.
-- **The dashboard is private by default:** it's read-only and listens only on `127.0.0.1`. It refuses a public address without a password, and warns when it's reached through Cloudflare with no login in front.
+- **The dashboard is private by default:** it listens only on `127.0.0.1`. It refuses a public address without a password, and warns when it's reached through Cloudflare with no login in front.
 
 ## AbuseIPDB limits and errors
 

@@ -97,8 +97,22 @@ Under `trust:`. An address that **logs in successfully** is never reported, so m
 |---|---|---|
 | `successful_logins` | `true` | Trust addresses that log in successfully. Any queued report for the address is cancelled, its counts are reset, and its later events are ignored. |
 | `duration` | `720h` (30 days) | How long the trust lasts after each login. Each new login extends it. Between `1h` and `8760h`. |
+| `max_failures` | `10` | A password login after this many failed ones within 24 hours earns no trust; see below. |
 
 The overview shows **Recent successful logins**, and the Allowlist page lists every trusted address. That's also a security signal: an address you don't recognise there means someone else logged in.
+
+**When a login looks like a break-in.** An attacker who guesses a password also logs in successfully. So a login **with a password** earns no trust when its address:
+- failed to log in `max_failures` times within the last 24 hours, or
+- tried 5 different usernames that don't exist within the last 24 hours, or
+- was reported within the last 30 days.
+
+Its report stays queued, and every dashboard page shows a red **Possible break-in** warning until you answer it:
+- **That was me** trusts the address and cancels its report.
+- **Not me** closes the warning. The address is reported, and never earns trust again. Its page lists [what to do now](troubleshooting.md#someone-broke-in).
+
+If you mistype your own password that often, press **That was me** within a few hours. Otherwise your address can be reported.
+
+Logins with an SSH key are trusted even then, because a key can't be guessed. The exception is an address that already has a warning, or that you answered with **Not me**: attackers often leave a key of their own behind. The warning also works with `successful_logins: false`. It can't catch everything: someone who guesses right within a few tries looks just like you, so check the login list now and then.
 
 ---
 
@@ -315,6 +329,8 @@ The dashboard can change what the bot does, without editing the config:
 | An address's page | **Stop ignoring** / **Remove the trust** | Takes it off the allowlist; its next attacks count again. |
 | A queued report (address page or overview queue) | **Send now** | Sends it without waiting for the address to go quiet. |
 | A queued report | **Cancel** | Cancels it and resets the address's counts, so it's only reported if it attacks again. |
+| **Possible break-in** warning | **That was me** | Trusts the address like after any login, and cancels its queued report. |
+| **Possible break-in** warning | **Not me** | Closes the warning and queues a report if there is none yet. The address never earns trust. |
 | **Allowlist** page | **Add an address**, **Remove** | Manage ignored and trusted addresses. |
 
 The buttons are protected:

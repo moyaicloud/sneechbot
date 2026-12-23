@@ -14,6 +14,7 @@ For Docker, use `docker compose logs --tail 50` instead.
 - [A source is Down](#a-source-is-down)
 - [Nothing is reported](#nothing-is-reported)
 - [Reporting is paused](#reporting-is-paused)
+- [Someone broke in](#someone-broke-in)
 - [Dashboard](#dashboard)
 - [fail2ban](#fail2ban)
 - [Building and installing](#building-and-installing)
@@ -60,6 +61,42 @@ Work through these in order:
 The dashboard shows a **Reporting paused** banner with the reason:
 - **Daily budget or account quota used up:** sending resumes after the reset (00:00 UTC). Queued reports are kept. `sudo sneechbot verify report` shows your account's real limits; raise `max_reports_per_day` if it allows more.
 - **The API key was rejected:** check the key in the env file, then restart. `sudo sneechbot verify` tests it.
+
+## Someone broke in
+
+A red **Possible break-in** warning means an address logged in with a password right after it behaved like an attacker. If it was you, for example after mistyping your password many times, press **That was me**.
+
+If it wasn't you, someone knows a password on your server. Press **Not me**, then work through these steps. The address's page on the dashboard lists them too, with the commands filled in.
+
+1. **Find the account that was used.** sneechbot never stores account names, but the log has it:
+
+   ```bash
+   sudo zgrep -h 'Accepted .* from <address> ' /var/log/auth.log*
+   ```
+
+   Without `/var/log/auth.log`, ask the journal:
+
+   ```bash
+   sudo journalctl -t sshd -t sshd-session | grep 'Accepted .* from <address> '
+   ```
+
+2. **Give the account a new password:** `sudo passwd <account>`.
+3. **End its open sessions:** `sudo pkill -KILL -u <account>`. If it's the account you're using yourself, this also ends your own session; just log in again.
+4. **Look for ways back in:** keys you don't know in the account's `~/.ssh/authorized_keys`, users you don't know in `/etc/passwd`, and jobs you don't know in `sudo crontab -l -u <account>`.
+5. **If the account was `root` or may use `sudo`,** an attacker can hide anywhere. The only safe way is a new server: copy your data, reinstall, and change every password and key that was stored on the old one.
+6. **Then allow only SSH keys,** so passwords can't be guessed any more. First make sure you can log in with a key yourself. Then run:
+
+   ```bash
+   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-keys-only.conf
+   ```
+
+   ```bash
+   sudo systemctl reload ssh
+   ```
+
+   On Fedora and Red Hat the service is called `sshd`. Check the result with `sudo sshd -T | grep -i passwordauthentication`: it must say `no`. Keep your session open until a new login with your key works.
+
+For a **mail login**, give that mailbox a new password, then look for forwarding rules you didn't set up and for mail you didn't send (`mailq`).
 
 ## Dashboard
 

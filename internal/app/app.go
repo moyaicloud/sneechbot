@@ -410,9 +410,9 @@ func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
 	// Successful logins first: failures that arrive in the same batch as
 	// the login (a log read in one go, or a fast typo-then-success) must be
 	// dropped too, not counted after the trust.
-	for _, ev := range evs {
+	for i, ev := range evs {
 		if ev.Kind == event.KindLoginOK {
-			a.trustLogin(ctx, ev)
+			a.handleLogin(ctx, ev, evs[:i])
 		}
 	}
 	keep := evs[:0:0]

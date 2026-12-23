@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,7 +69,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		event.RuleHoneypot: HoneypotRule(&src.Honeypot),
 		event.RuleMail:     {Threshold: src.Mail.Threshold, Window: src.Mail.Window.D()},
 		// Web: an exploit counts on its own; probes from distinct refused paths.
-		event.RuleWeb: {Window: src.Webserver.Window.D(), MinPorts: src.Webserver.ProbeThreshold, Noun: "paths",
+		event.RuleWeb: {Window: src.Webserver.Window.D(), MinPorts: src.Webserver.ProbeThreshold, Noun: "different requests",
 			InstantKinds: []string{event.KindExploit}},
 	}
 	if n := src.SSH.DailyThreshold; n > 0 {
@@ -110,6 +109,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 			Suffix:    cfg.AbuseIPDB.CommentSuffix,
 			PortLabel: func(p int) string { return sources.PortLabel(p, cfg.Sources.Honeypot.Ports) },
 		},
+		MinWebRequests: src.Webserver.ProbeThreshold,
 	}
 	a.Reporter.Init()
 	if err := a.loadAllowlist(context.Background()); err != nil {
@@ -319,20 +319,8 @@ func (a *App) Replay(ctx context.Context) error {
 	}
 	if wb := &src.Webserver; wb.Enabled {
 		return a.replay(ctx, event.SourceWeb, wb.Window.D(), func(ev event.Event) []event.Event {
-			sig := websig.Classify(websig.ParseDetail(ev.Detail))
-			ev.Rule = event.RuleWeb
-			switch ev.Kind {
-			case event.KindExploit:
-				ev.Categories = wb.Categories
-			case event.KindProbe:
-				ev.Categories, ev.Key = wb.ProbeCategories, sig.Path
-			default:
+			if !sources.JudgeWeb(&ev, websig.Reclassify(ev.Detail, ev.Kind), wb) {
 				return nil
-			}
-			for _, p := range wb.IgnorePaths {
-				if p != "" && strings.HasPrefix(sig.Path, strings.ToLower(p)) {
-					return nil
-				}
 			}
 			return []event.Event{ev}
 		})

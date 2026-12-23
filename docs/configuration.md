@@ -218,16 +218,18 @@ Under `sources: webserver:`. Off by default: turn it on if the server runs a web
 |---|---|---|
 | `enabled` | `false` | Turn the source on. |
 | `paths` | `[/var/log/nginx/access.log]` | Access logs to read. Apache's is `/var/log/apache2/access.log`. Globs work, for example `/var/log/nginx/*access.log` for one log per site. |
-| `probe_threshold` | `3` | Different sensitive paths probed, and refused by your server, within `window`, that trigger a report. At least 2. |
-| `window` | `24h` | How long probes count. |
-| `categories` | `[21]` | Web App Attack, for exploit attempts. |
+| `probe_threshold` | `3` | This many **different** suspicious requests or probes within `window` trigger a report. At least 2. |
+| `window` | `24h` | How long they count. The counts survive restarts. |
+| `categories` | `[21]` | Web App Attack, for exploit attempts and suspicious requests. |
 | `probe_categories` | `[19, 21]` | Bad Web Bot and Web App Attack, for probes. |
 | `ignore_paths` | `[]` | Path prefixes that are legitimate on your site and never count, for example `[/wp-login.php]` on a WordPress site. |
 
 What counts:
-- **An exploit attempt counts on its own.** That covers path traversal, system file reads, Log4Shell (in the URL or the User-Agent), command injection, PHP code injection, SQL injection, XSS, Laravel Ignition, Shellshock and known router/IoT exploits. It also covers attack tools that name themselves in the User-Agent, such as sqlmap, nikto, nuclei and wpscan. Research scanners such as zgrab and Censys are not attack tools and aren't counted.
-- **A probe for a sensitive path counts only if your server refused it** (400, 401, 403, 404, 405, 410 or 444). Sensitive paths include `/.env`, `/.git/`, `wp-login.php`, phpMyAdmin, admin consoles, and backups or database dumps. A path your server served (200) never counts.
-- **Ordinary 404s never count,** so a visitor following broken links is never reported.
+- **An exploit attempt counts on its own.** That is only what no visitor ever sends: a complete Log4Shell payload (in the URL or the User-Agent), Shellshock, injected shell commands, SQL or PHP code, paths that climb out of the website's folder, and exploits for PHPUnit, ThinkPHP and Laravel Ignition. It also covers attack tools that name themselves in the User-Agent, such as sqlmap, nikto, nuclei and wpscan. Research scanners such as zgrab and Censys are not attack tools and aren't counted.
+- **Known router and camera exploits** (such as `/boaform/` and `/GponForm/`) count on their own too, but only if your server refused the request.
+- **A suspicious request counts together with others.** It carries a payload, but where a visitor could have put it: in a search box, or in a link that someone prepared. All script tags (XSS) are in this group, because the browser that sends one can belong to the victim.
+- **A probe for a sensitive path counts together with others,** and only if your server refused it (400, 403, 404, 405, 410 or 444). Sensitive paths include `/.env`, `/.git/`, phpMyAdmin, admin consoles, and backups or database dumps. A path your server served (200), or asked a password for (401), never counts. Several pages of one application are one probe, and so are paths that old links lead to, such as `/wp-login.php` and `/cgi-bin/`.
+- **These never count:** ordinary 404s, words such as `union select` or `/etc/passwd` in a search or a page title, and a `../` in an ordinary link.
 
 **Behind Cloudflare** (or another proxy), your web server logs the proxy's address instead of the visitor's, unless you restore it with nginx's `real_ip` module or Apache's `mod_remoteip`. Requests logged with Cloudflare's addresses are skipped, so Cloudflare is never reported, and the source turns **Down** with this explanation until the log shows real addresses. A local reverse proxy (`127.0.0.1`) is already ignored as a private address.
 
@@ -280,7 +282,7 @@ Three things to know about them:
 - `categories`;
 - optionally `banner`, text sent on connect, such as a fake SSH greeting;
 - optionally `prompts`, which make it a fake login: the decoy answers each line typed with the next prompt;
-- optionally `protocol: http`, which makes it a fake **web server**. It answers every request with a plain nginx-style 404, and records the request line and User-Agent. An exploit attempt there (see [Web server](#web-server-nginx-apache) for what counts) counts on its own, and adds 21 Web App Attack. The default config has an HTTP decoy on port **8088**.
+- optionally `protocol: http`, which makes it a fake **web server**. It answers every request with a plain nginx-style 404, and records the request line and User-Agent. Anything there that looks like an attack counts on its own, even what a real website's visitor could send (see [Web server](#web-server-nginx-apache)), and adds 21 Web App Attack. The default config has an HTTP decoy on port **8088**.
 
 Ports below 1024 (such as 23) work too, because the systemd unit and the Docker image allow them.
 

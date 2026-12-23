@@ -604,7 +604,7 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 		out = append(out, fmt.Sprintf("Mail server: %d failed logins within %s.", ml.Threshold, windowText(ml.Window.D())))
 	}
 	if wb := src.Webserver; seen[event.SourceWeb] && wb.Enabled {
-		out = append(out, fmt.Sprintf("Web server: one exploit attempt, or %d different sensitive paths probed and refused by your server, within %s.",
+		out = append(out, fmt.Sprintf("Web server: one certain exploit attempt, or %d different requests that look like an attack or that your server refused for a sensitive path, within %s.",
 			wb.ProbeThreshold, windowText(wb.Window.D())))
 	}
 	if h := src.Honeypot; seen[event.SourceHoneypot] && h.Enabled {
@@ -690,7 +690,7 @@ func (s *Server) topWebPaths(ctx context.Context, since time.Time, limit int) ([
 	}
 	counts := map[string]int{}
 	for _, d := range details {
-		if p := websig.Classify(websig.ParseDetail(d)).Path; p != "" {
+		if p := websig.Reclassify(d, event.KindProbe).Path; p != "" {
 			counts[p]++
 		}
 	}

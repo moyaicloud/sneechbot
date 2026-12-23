@@ -37,11 +37,11 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
 |---|---|---|
 | **SSH** | fails 5 logins in 10 minutes or 20 in a day, tries 5 different made-up usernames in a day, or makes 3 scanner connections in 10 minutes (no valid handshake) | Brute-Force, SSH (Port Scan for scanners) |
 | **fail2ban** | is banned by any jail | per jail, e.g. `sshd` → Brute-Force, SSH |
-| **Web server** | sends 1 exploit attempt (Log4Shell, path traversal …), or probes 3 **different** sensitive paths your server refused, within 24 hours | Web App Attack; Bad Web Bot for probes |
+| **Web server** | sends 1 exploit attempt that no visitor would (Log4Shell, an injected command …), or 3 **different** requests that look like an attack or probe sensitive paths, within 24 hours | Web App Attack; Bad Web Bot for probes |
 | **Mail server** | fails 5 logins in 10 minutes (SMTP, IMAP, POP3) | Brute-Force |
 | **Honeypot** | hits 2 decoy ports, connects 3 times, types a login at a fake telnet prompt, or sends an exploit to the fake web server, within 24 hours | Port Scan, plus SSH or IoT; Brute-Force for a login; Web App Attack for an exploit |
 
-Ordinary 404s on your website, connections your firewall blocked, and addresses that log in successfully are never reported. Everything an address does goes into one report, sent once it has been quiet for 6 hours (or after 24 hours of activity). [How it works](docs/how-it-works.md) explains the details.
+Ordinary 404s and searches on your website, connections your firewall blocked, and addresses that log in successfully are never reported. Everything an address does goes into one report, sent once it has been quiet for 6 hours (or after 24 hours of activity). [How it works](docs/how-it-works.md) explains the details.
 
 ## Example report
 

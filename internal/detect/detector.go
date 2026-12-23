@@ -23,7 +23,7 @@ type Rule struct {
 	Window    time.Duration
 	MinPorts  int
 	// Noun names what MinPorts counts in the trigger reason ("ports" if
-	// empty; "paths" for web probes).
+	// empty).
 	Noun         string
 	InstantKinds []string
 }

@@ -45,7 +45,8 @@ honeypot ports ──────┘     │      (threshold within     (waits f
 | SSH | Scanners: no valid SSH handshake | 3 in 10 min | 14 Port Scan, 22 SSH |
 | fail2ban | Every `Ban` | 1 | per jail, e.g. `sshd` → 18, 22 |
 | Firewall | Blocked new connection attempts | never reported, only shown | |
-| Web server | Exploit attempts; probes for sensitive paths your server refused | 1 exploit, or 3 **different** probed paths in 24 h | 21 Web App Attack; probes 19 Bad Web Bot + 21 |
+| Web server | Exploit attempts that no visitor would send | 1 | 21 Web App Attack |
+| Web server | Requests that look like an attack; probes for sensitive paths your server refused | 3 **different** ones in 24 h | 21 Web App Attack; probes 19 Bad Web Bot + 21 |
 | Mail server | Failed Postfix/Dovecot logins | 5 in 10 min | 18 Brute-Force |
 | Honeypot | Connections to decoy ports | 2 different ports, 3 connections, a login attempt, or an exploit on the HTTP decoy, in 24 h | 14 plus the port's own (22 SSH, 23 IoT); 18 for a login; 21 for an exploit |
 
@@ -54,6 +55,8 @@ A single connection to one decoy port, or an ordinary 404 on your website, is re
 **Every wrong SSH password counts once,** however many lines sshd writes about it, and also when the log only says "message repeated 2 times". Tries on existing accounts that may not log in (`AllowUsers`) count too. A connection that gives up without trying a password, for example because its key was refused, counts once toward the 5 in 10 minutes. It doesn't count toward the 20 a day, because a backup job of your own with a broken key looks the same.
 
 **Counts survive a restart.** The rules that look back 24 hours are filled again from the database. Attacks that were already reported, or whose report you cancelled, don't count again.
+
+**Visitors of your website aren't reported for odd requests.** People search for "union select", and statistics scripts such as Matomo send along page titles like "What is /etc/passwd?". So sneechbot looks at how a payload sits in a request, not at words. Anything a visitor could send too, for example by following a link someone prepared, needs 3 different requests. [configuration.md](configuration.md#web-server-nginx-apache) has the details.
 
 **Connections your firewall blocked never go into a report.** AbuseIPDB's [reporting policy](https://www.abuseipdb.com/reporting-policy) accepts only TCP connections that were completed, and no UDP. A blocked packet never became a connection, and its sender can be forged. sneechbot shows them on the dashboard, and catches port scanners with decoy ports, where connections do complete.
 
@@ -73,7 +76,7 @@ The comment is built from every event in the episode, plus the day before it beg
 - **The span:** when the activity started and ended, the number of events, how many hours it was active in, and its busiest hour.
 - **SSH:** failed logins and their rate, and the number of non-existent usernames, with the most-tried ones and their counts.
 - **Scanners:** connections that never completed the SSH handshake, and how they failed.
-- **Web:** malicious requests, the sensitive paths probed, the kinds of exploit (for example "Log4Shell (x2), path traversal"), and one example request.
+- **Web:** malicious requests, the sensitive paths probed, the kinds of exploit and attack pattern (for example "Log4Shell (x2), path traversal"), and one example request.
 - **Mail:** failed logins, their rate, and how many per protocol (SMTP, IMAP …).
 - **Honeypot:** the decoy ports hit, login attempts, exploit attempts on the HTTP decoy, and what the client sent.
 - **fail2ban:** bans and jails.

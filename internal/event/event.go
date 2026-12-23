@@ -32,6 +32,7 @@ const (
 	KindBlocked     = "blocked"       // new connection attempt blocked by the firewall
 	KindLoginOK     = "login_ok"      // successful login: usually the owner (see app.handleLogin)
 	KindExploit     = "exploit"       // an exploit attempt or attack tool (web, HTTP decoy)
+	KindSuspicious  = "suspicious"    // a web request that only looks like an attack
 )
 
 // DetailAbandoned is the Detail of a KindAuthFail event for a connection that

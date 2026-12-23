@@ -116,16 +116,18 @@ type Mail struct {
 	Categories []int    `yaml:"categories"`
 }
 
-// Webserver configures the web server log source (nginx, Apache): exploit
-// attempts count on their own; probes for sensitive paths that the server
-// refused count from ProbeThreshold different paths within Window.
+// Webserver configures the web server log source (nginx, Apache). An exploit
+// attempt counts on its own. Requests that only look like an attack, and
+// probes for sensitive paths that the server refused, count from
+// ProbeThreshold different ones within Window.
 type Webserver struct {
 	Enabled bool `yaml:"enabled"`
 	// Paths are access logs in the combined or common format. Globs work.
 	Paths     []string `yaml:"paths"`
 	FromStart bool     `yaml:"from_start"`
-	// ProbeThreshold: different sensitive paths probed (and refused with a
-	// 4xx status) within Window that trigger a report.
+	// ProbeThreshold: this many different requests within Window trigger a
+	// report, if they look like an attack or probe a sensitive path (and were
+	// refused with a 4xx status).
 	ProbeThreshold  int      `yaml:"probe_threshold"`
 	Window          Duration `yaml:"window"`
 	Categories      []int    `yaml:"categories"`       // for exploit attempts
@@ -639,7 +641,7 @@ func (c *Config) Validate() error {
 		if h.MinPorts == 1 || h.MinPorts < 0 {
 			add("sources.honeypot.min_ports must be 0 (off) or at least 2")
 		} else if h.MinPorts > len(h.Ports) && len(h.Ports) > 0 {
-			add("sources.honeypot.min_ports is %d but only %d ports are configured", h.MinPorts, len(h.Ports))
+			add("sources.honeypot.min_ports is %d, but only %d decoy port(s) are configured: add another one, or set min_ports: 0", h.MinPorts, len(h.Ports))
 		}
 		if h.MaxConns < 1 {
 			add("sources.honeypot.max_conns must be at least 1")

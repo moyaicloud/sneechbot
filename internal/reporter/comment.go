@@ -33,6 +33,10 @@ type CommentOptions struct {
 // any beyond that are only counted in total, so memory stays bounded.
 const maxUsernames = 10000
 
+// maxWebKeys bounds the different web requests that are told apart. No
+// threshold is that high.
+const maxWebKeys = 1000
+
 // Evidence accumulates statistics about one address's events, one event at
 // a time, and writes them up as a report comment. It never includes raw
 // log lines, our own addresses or names of real accounts, nor anything
@@ -68,10 +72,13 @@ type Evidence struct {
 	mailFirst, mailLast time.Time  //
 	mailProto           countedSet // per protocol
 
-	web         int        // malicious requests in web server logs
-	webProbes   countedSet // sensitive paths probed
-	webExploits countedSet // exploit attempts, by kind
-	webExample  string     // one exploit request, quoted
+	web         int             // malicious requests in web server logs
+	webProbes   countedSet      // sensitive paths probed
+	webExploits countedSet      // exploit attempts, by kind
+	webSuspects countedSet      // requests that look like an attack, by kind
+	webExample  string          // one of those requests, an exploit attempt if there is one
+	webCertain  bool            // there was an exploit attempt
+	webKeys     map[string]bool // the different probes and suspicious requests
 }
 
 // NewEvidence returns an empty tally.
@@ -89,6 +96,7 @@ func NewEvidence(o CommentOptions) *Evidence {
 		hpPorts:   map[int]int{},
 		hpPayload: map[int]string{},
 		hpRank:    map[int]int{},
+		webKeys:   map[string]bool{},
 	}
 }
 
@@ -100,10 +108,18 @@ func (e *Evidence) First() time.Time { return e.first }
 func (e *Evidence) Last() time.Time  { return e.last }
 
 // Add counts one event. Connections the firewall blocked are left out: they
-// were never completed, and AbuseIPDB does not accept them as evidence.
+// were never completed, and AbuseIPDB does not accept them as evidence. Web
+// requests are judged again, because an older version may have counted
+// harmless ones.
 func (e *Evidence) Add(r store.EventRow) {
-	if r.Source == event.SourceUFW {
+	var sig websig.Match
+	switch r.Source {
+	case event.SourceUFW:
 		return
+	case event.SourceWeb:
+		if sig = websig.Reclassify(r.Detail, r.Kind); sig.Kind == websig.None {
+			return
+		}
 	}
 	e.total++
 	span(&e.first, &e.last, r.Time)
@@ -130,17 +146,25 @@ func (e *Evidence) Add(r store.EventRow) {
 		e.mailProto.add(mailProtocol(r.Detail))
 	case event.SourceWeb:
 		e.web++
-		sig := websig.Classify(websig.ParseDetail(r.Detail))
-		if r.Kind == event.KindExploit {
-			for _, l := range sig.Labels {
-				e.webExploits.add(l)
+		if sig.Kind == websig.Probe {
+			e.webProbes.add(e.red(cut(sig.Path, 40)))
+		} else {
+			found := &e.webSuspects
+			if sig.Kind == websig.Exploit {
+				found = &e.webExploits
 			}
-			if e.webExample == "" {
-				line, _, _ := strings.Cut(r.Detail, `\n`)
+			for _, l := range sig.Labels {
+				found.add(l)
+			}
+			if e.webExample == "" || sig.Kind == websig.Exploit && !e.webCertain {
+				line, _, _ := strings.Cut(r.Detail, `\nUser-Agent: `)
 				e.webExample = e.red(line)
 			}
-		} else if sig.Path != "" {
-			e.webProbes.add(e.red(cut(sig.Path, 40)))
+		}
+		if sig.Kind == websig.Exploit {
+			e.webCertain = true
+		} else if len(e.webKeys) < maxWebKeys {
+			e.webKeys[sig.Key] = true
 		}
 	case event.SourceHoneypot:
 		e.hp++
@@ -152,7 +176,7 @@ func (e *Evidence) Add(r store.EventRow) {
 			rank = rankLogin
 		case event.KindExploit:
 			rank = rankExploit
-			for _, l := range websig.Classify(websig.ParseDetail(r.Detail)).Labels {
+			for _, l := range websig.ClassifyDecoy(websig.SplitDetail(r.Detail)).Labels {
 				e.hpExploits.add(l)
 			}
 		}
@@ -164,6 +188,10 @@ func (e *Evidence) Add(r store.EventRow) {
 		}
 	}
 }
+
+// WebEnough reports whether the web requests alone are worth a report: an
+// exploit attempt, or at least min different probes and suspicious requests.
+func (e *Evidence) WebEnough(min int) bool { return e.webCertain || len(e.webKeys) >= min }
 
 func (e *Evidence) addUser(u string) {
 	if _, ok := e.users[u]; ok {
@@ -230,6 +258,9 @@ func (e *Evidence) Comment() string {
 		}
 		if len(e.webExploits.items) > 0 {
 			s += "; exploit attempts: " + e.webExploits.join(4)
+		}
+		if len(e.webSuspects.items) > 0 {
+			s += "; attack patterns: " + e.webSuspects.join(4)
 		}
 		if e.webExample != "" {
 			// Already escaped by sources.SanitizeText; %q would double it.

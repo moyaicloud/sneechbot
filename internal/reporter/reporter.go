@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 	"github.com/moyaicloud/sneechbot/internal/config"
 	"github.com/moyaicloud/sneechbot/internal/detect"
+	"github.com/moyaicloud/sneechbot/internal/event"
 	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
@@ -37,8 +39,11 @@ type Reporter struct {
 	API     API // nil when no API key is configured
 	Cfg     *config.AbuseIPDB
 	Comment CommentOptions
-	Logger  *slog.Logger
-	Now     func() time.Time
+	// MinWebRequests: how many different probes or suspicious requests a
+	// report about web requests needs, unless there was an exploit attempt.
+	MinWebRequests int
+	Logger         *slog.Logger
+	Now            func() time.Time
 
 	wake chan struct{}
 
@@ -276,12 +281,18 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 	if err := r.Store.ForEachEventForIP(ctx, rep.IP, since, ev.Add); err != nil {
 		return false, err
 	}
-	if ev.Count() == 0 {
-		// A report must describe an attack. Older versions also queued
-		// addresses for blocked connections alone, which are no evidence.
+	// A report must describe an attack. Older versions also queued addresses
+	// for blocked connections alone, and for harmless web requests.
+	unfit := ""
+	switch {
+	case !rep.SendNow && slices.Equal(rep.Sources, []string{event.SourceWeb}) && !ev.WebEnough(r.MinWebRequests):
+		unfit = "Not sent: by the current rules, its web requests are not enough for a report."
+	case ev.Count() == 0:
+		unfit = "Not sent: no stored event is evidence AbuseIPDB accepts (blocked connections are not)."
+	}
+	if unfit != "" {
 		r.Logger.Info("nothing to report", "ip", rep.IP, "sources", strings.Join(rep.Sources, ","))
-		return false, r.Store.FinishReport(ctx, rep.ID, store.Finish{Status: store.StatusCancelled,
-			Error: "Not sent: no stored event is evidence AbuseIPDB accepts (blocked connections are not)."})
+		return false, r.Store.FinishReport(ctx, rep.ID, store.Finish{Status: store.StatusCancelled, Error: unfit})
 	}
 	comment, first := ev.Comment(), ev.First()
 	fin := store.Finish{

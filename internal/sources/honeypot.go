@@ -196,7 +196,7 @@ func (h *Honeypot) handleHTTP(conn net.Conn, p config.HoneypotPort, name string)
 	}
 	_, _ = conn.Write([]byte(http404))
 	kind := event.KindProbe
-	if websig.Classify(strings.Fields(line)[1], ua).Kind == websig.Exploit {
+	if websig.ClassifyDecoy(line, ua).Kind == websig.Exploit {
 		kind = event.KindExploit
 	}
 	detail := line

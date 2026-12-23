@@ -130,10 +130,10 @@ sources:
     enabled: false
     paths: [/var/log/nginx/access.log]   # Apache: /var/log/apache2/access.log; globs work
     from_start: false
-    probe_threshold: 3
-    window: 24h
-    categories: [21]          # exploit attempts: Web App Attack
-    probe_categories: [19, 21] # probes: Bad Web Bot, Web App Attack
+    probe_threshold: 3        # different probes or suspicious requests ...
+    window: 24h               # ... within this window; an exploit attempt counts at once
+    categories: [21]          # exploit attempts and suspicious requests: Web App Attack
+    probe_categories: [19, 21] # probes for sensitive paths: Bad Web Bot, Web App Attack
     ignore_paths: []          # paths legitimate on your site, e.g. [/wp-login.php] for WordPress
 
   honeypot:

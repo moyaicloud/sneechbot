@@ -28,8 +28,10 @@ import (
 var accessLine = regexp.MustCompile(`^(\S+) \S+ \S+ \[[^\]]*\] "((?:[^"\\]|\\.)*)" (\d{3}) \S+(?: "(?:[^"\\]|\\.)*" "((?:[^"\\]|\\.)*)")?`)
 
 // refused are statuses that mean the server did not serve the path, so a
-// request for a sensitive path was a probe that missed.
-var refused = map[int]bool{400: true, 401: true, 403: true, 404: true, 405: true, 410: true, 444: true}
+// request for a sensitive path was a probe that missed. 401 is not one: the
+// path exists, and its rightful user gets a 401 too before the browser asks
+// for the password.
+var refused = map[int]bool{400: true, 403: true, 404: true, 405: true, 410: true, 444: true}
 
 // WebParse is the result of parsing one access log line.
 type WebParse struct {
@@ -38,8 +40,9 @@ type WebParse struct {
 }
 
 // ParseAccessLine turns one access log line into an event when the request
-// was an exploit attempt, or a probe for a sensitive path that the server
-// refused. Ordinary requests, including ordinary 404s, give nothing.
+// was an exploit attempt, looked like one, or was a probe for a sensitive
+// path that the server refused. Ordinary requests, including ordinary 404s,
+// give nothing.
 func ParseAccessLine(line string, cfg *config.Webserver) (WebParse, bool) {
 	m := accessLine.FindStringSubmatch(line)
 	if m == nil {
@@ -49,36 +52,35 @@ func ParseAccessLine(line string, cfg *config.Webserver) (WebParse, bool) {
 	if err != nil {
 		return WebParse{}, false
 	}
-	parts := strings.Fields(m[2])
-	if len(parts) < 2 {
-		return WebParse{}, false // "-", or binary junk such as a TLS hello on port 80
+	request, agent := websig.Unescape(m[2]), websig.Unescape(m[4])
+	sig := websig.Classify(request, agent)
+	if status, _ := strconv.Atoi(m[3]); sig.IfRefused && !refused[status] {
+		return WebParse{}, false // the server has that path
 	}
-	status, _ := strconv.Atoi(m[3])
-	ua := m[4]
-	sig := websig.Classify(parts[1], ua)
-	if sig.Kind == websig.None {
+	ev := event.Event{IP: ip.Unmap(), Source: event.SourceWeb}
+	if !JudgeWeb(&ev, sig, cfg) {
 		return WebParse{}, false
 	}
-	for _, p := range cfg.IgnorePaths {
-		if p != "" && strings.HasPrefix(sig.Path, strings.ToLower(p)) {
-			return WebParse{}, false
-		}
-	}
-	ev := event.Event{IP: ip.Unmap(), Source: event.SourceWeb, Rule: event.RuleWeb}
-	switch {
-	case sig.Kind == websig.Exploit:
-		ev.Kind, ev.Categories = event.KindExploit, cfg.Categories
-	case refused[status]:
-		ev.Kind, ev.Categories, ev.Key = event.KindProbe, cfg.ProbeCategories, sig.Path
-	default:
-		return WebParse{}, false // the server served it: not a probe that missed
-	}
-	request := m[2]
-	if ua != "" && ua != "-" {
-		request += "\nUser-Agent: " + ua
+	if agent != "" && agent != "-" {
+		request += "\nUser-Agent: " + agent
 	}
 	ev.Detail = SanitizeText(request, 300)
 	return WebParse{Event: ev, Cloudflare: websig.IsCloudflare(ip)}, true
+}
+
+// JudgeWeb fills in what a judged web request counts as. It returns false if
+// the request does not count.
+func JudgeWeb(ev *event.Event, sig websig.Match, cfg *config.Webserver) bool {
+	for _, p := range cfg.IgnorePaths {
+		if p != "" && strings.HasPrefix(sig.Path, strings.ToLower(p)) {
+			return false
+		}
+	}
+	ev.Rule, ev.Kind, ev.Key, ev.Categories = event.RuleWeb, sig.Kind, sig.Key, cfg.Categories
+	if sig.Kind == websig.Probe {
+		ev.Categories = cfg.ProbeCategories
+	}
+	return sig.Kind != websig.None
 }
 
 // Web follows web server access logs.

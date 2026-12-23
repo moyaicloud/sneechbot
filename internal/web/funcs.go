@@ -213,6 +213,8 @@ func kindLabel(kind string) string {
 		return "blocked by firewall"
 	case "exploit":
 		return "exploit attempt"
+	case "suspicious":
+		return "suspicious request"
 	case "login_ok":
 		return "logged in"
 	case "connect":

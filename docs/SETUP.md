@@ -484,7 +484,7 @@ ignore:
 
 **g) Decoy ports:** if a real service on your server uses one of the decoy ports (step 2), delete that entry under `honeypot:` → `ports:`. An entry starts at its `- port:` line and ends before the next one. Otherwise the decoy can take the port before the real service starts.
 
-**h) Your website,** if the server runs nginx or Apache. Skip this if it doesn't. sneechbot then reports exploit attempts (such as Log4Shell or path traversal) and bots probing for files like `/.env` or `/.git/config`. Ordinary 404s are never reported. Find your access logs:
+**h) Your website,** if the server runs nginx or Apache. Skip this if it doesn't. sneechbot then reports exploit attempts (such as Log4Shell or injected commands) and bots probing for files like `/.env` or `/.git/config`. Ordinary 404s, old links and odd searches don't count. Find your access logs:
 
 ```bash
 ls -l /var/log/nginx/ /var/log/apache2/

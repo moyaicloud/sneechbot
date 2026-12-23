@@ -106,17 +106,18 @@ func (s *Store) AnswerBreakIn(ctx context.Context, id int64, answer string, now 
 
 // FailedLogins counts the logins ip failed from since to until (SSH and
 // mail), and lists up to maxUsers different non-existent usernames it tried.
-// Connections that gave up without trying a password are left out: a backup
-// job of your own with a broken key looks the same.
+// Connections that gave up without trying a password are not counted: a
+// backup job of your own with a broken key looks the same.
 func (s *Store) FailedLogins(ctx context.Context, ip string, since, until time.Time, maxUsers int) (n int, users []string, err error) {
 	const where = ` FROM events WHERE ip = ? AND ts BETWEEN ? AND ? AND source IN ('ssh', 'mail')
-		AND kind IN ('auth_fail', 'invalid_user') AND detail != '` + event.DetailAbandoned + `'`
+		AND kind IN ('auth_fail', 'invalid_user') AND `
 	args := []any{ip, unix(since), unix(until)}
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where, args...).Scan(&n); err != nil || n == 0 {
-		return n, nil, err
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where+`detail != ?`,
+		append(args, event.DetailAbandoned)...).Scan(&n); err != nil {
+		return 0, nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT username`+where+` AND username != '' LIMIT ?`, append(args, maxUsers)...)
+		`SELECT DISTINCT username`+where+`username != '' LIMIT ?`, append(args, maxUsers)...)
 	if err != nil {
 		return 0, nil, err
 	}

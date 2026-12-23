@@ -586,6 +586,16 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 	if seen[event.SourceSSH] && src.SSH.Enabled {
 		out = append(out, fmt.Sprintf("SSH: %d failed logins, or %d scans, within %s.",
 			src.SSH.Threshold, src.SSH.ScanThreshold, windowText(src.SSH.Window.D())))
+		var day []string
+		if n := src.SSH.DailyThreshold; n > 0 {
+			day = append(day, fmt.Sprintf("%d failed logins with a password", n))
+		}
+		if n := src.SSH.DailyUsernames; n > 0 {
+			day = append(day, fmt.Sprintf("%d different usernames that don't exist", n))
+		}
+		if len(day) > 0 {
+			out = append(out, "SSH, slow attackers: "+strings.Join(day, ", or ")+", within 24 hours.")
+		}
 	}
 	if seen[event.SourceFail2ban] && src.Fail2ban.Enabled {
 		out = append(out, "fail2ban: every ban.")

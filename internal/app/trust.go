@@ -142,11 +142,13 @@ func (a *App) suspectLogin(ctx context.Context, ev event.Event, earlier []event.
 		users[u] = true
 	}
 	for _, e := range earlier {
-		if e.IP.Unmap() != ev.IP.Unmap() || e.Time.Before(since) || e.Detail == event.DetailAbandoned ||
+		if e.IP.Unmap() != ev.IP.Unmap() || e.Time.Before(since) ||
 			(e.Kind != event.KindAuthFail && e.Kind != event.KindInvalidUser) {
 			continue
 		}
-		failures++
+		if e.Detail != event.DetailAbandoned {
+			failures++
+		}
 		if e.Username != "" {
 			users[e.Username] = true
 		}
@@ -177,7 +179,7 @@ func (a *App) trust(ctx context.Context, ip netip.Addr, source string, at time.T
 	}
 	a.allow.set(ip, until)
 	a.Detector.Forget(ip)
-	cancelled, err = a.Store.CancelPending(ctx, ip.String(), why)
+	cancelled, err = a.Store.CancelPending(ctx, ip.String(), why, at)
 	return until, cancelled, err
 }
 

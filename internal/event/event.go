@@ -43,6 +43,8 @@ const DetailAbandoned = "authentication abandoned"
 // reports of completed TCP connections only.
 const (
 	RuleSSHAuth  = "ssh_auth"
+	RuleSSHDay   = "ssh_day"   // failed logins in a day, for slow attackers
+	RuleSSHNames = "ssh_names" // different made-up usernames in a day
 	RuleSSHScan  = "ssh_scan"
 	RuleFail2ban = "fail2ban"
 	RuleHoneypot = "honeypot"

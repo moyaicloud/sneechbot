@@ -22,7 +22,7 @@ func (a *App) Ignore(ctx context.Context, ip netip.Addr, note string) error {
 	}
 	a.allow.set(ip, time.Time{})
 	a.Detector.Forget(ip)
-	cancelled, err := a.Store.CancelPending(ctx, ip.String(), "cancelled: ignored on the dashboard")
+	cancelled, err := a.Store.CancelPending(ctx, ip.String(), "cancelled: ignored on the dashboard", now)
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (a *App) SendNow(ctx context.Context, id int64) (bool, error) {
 // Cancel cancels a queued report and resets the address's counts, so it is
 // reported again only if it attacks again.
 func (a *App) Cancel(ctx context.Context, id int64) (bool, error) {
-	ip, err := a.Store.CancelReport(ctx, id, "cancelled on the dashboard")
+	ip, err := a.Store.CancelReport(ctx, id, "cancelled on the dashboard", a.Now())
 	if err != nil || ip == "" {
 		return false, err
 	}

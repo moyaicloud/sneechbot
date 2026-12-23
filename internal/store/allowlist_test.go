@@ -217,7 +217,7 @@ func TestCancelAndSendNow(t *testing.T) {
 	if len(due) != 1 || !due[0].SendNow {
 		t.Fatalf("not due now with send_now: %+v", due)
 	}
-	ok, err := s.CancelPending(ctx, "45.135.232.10", "address logged in successfully")
+	ok, err := s.CancelPending(ctx, "45.135.232.10", "address logged in successfully", now)
 	if err != nil || !ok {
 		t.Fatalf("cancel: %v %v", ok, err)
 	}
@@ -225,7 +225,7 @@ func TestCancelAndSendNow(t *testing.T) {
 	if reps[0].Status != StatusCancelled || reps[0].Error != "address logged in successfully" {
 		t.Fatalf("after cancel: %+v", reps[0])
 	}
-	if ip, _ := s.CancelReport(ctx, reps[0].ID, "x"); ip != "" {
+	if ip, _ := s.CancelReport(ctx, reps[0].ID, "x", now); ip != "" {
 		t.Fatal("cancelled a report that was not pending")
 	}
 	if ip, _ := s.SendNow(ctx, reps[0].ID, now); ip != "" {

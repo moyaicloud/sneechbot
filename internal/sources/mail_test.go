@@ -1,13 +1,23 @@
 package sources
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/moyaicloud/sneechbot/internal/config"
 	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
-func TestParseMailLine(t *testing.T) {
+// parseMail parses a syslog line, or a bare message as the journal gives it.
+func parseMail(line string, cfg *config.Mail) (event.Event, int) {
+	if strings.HasPrefix(line, "Dec ") {
+		program, msg, _ := splitSyslog(line)
+		return ParseMail(program, msg, cfg)
+	}
+	return ParseMail("", line, cfg)
+}
+
+func TestParseMail(t *testing.T) {
 	cfg := config.Default().Sources.Mail
 	for _, tc := range []struct {
 		name, line, ip, kind, detail string
@@ -41,7 +51,8 @@ func TestParseMailLine(t *testing.T) {
 		{"other postfix line", `Dec  5 10:00:00 mail postfix/smtpd[1]: connect from unknown[45.135.232.80]`,
 			"", "", ""},
 	} {
-		ev, ok := ParseMailLine(tc.line, &cfg)
+		ev, n := parseMail(tc.line, &cfg)
+		ok := n > 0
 		if (tc.kind != "") != ok || (ok && (ev.IP.String() != tc.ip || ev.Kind != tc.kind || ev.Detail != tc.detail)) {
 			t.Errorf("%s: ok=%v event=%+v, want %s %s %s", tc.name, ok, ev, tc.ip, tc.kind, tc.detail)
 			continue
@@ -55,5 +66,47 @@ func TestParseMailLine(t *testing.T) {
 		if (ev.Kind == event.KindAuthFail) != (ev.Rule == event.RuleMail && len(ev.Categories) == 1 && ev.Categories[0] == 18) {
 			t.Errorf("%s: rule/categories = %q %v", tc.name, ev.Rule, ev.Categories)
 		}
+	}
+}
+
+// One log line can stand for several wrong passwords.
+func TestMailCountsEveryPassword(t *testing.T) {
+	cfg := config.Default().Sources.Mail
+	for line, want := range map[string]int{
+		`Dec  5 10:00:00 mail postfix/smtpd[1234]: warning: unknown[45.135.232.80]: SASL LOGIN authentication failed: UGFzc3dvcmQ6`:                                                                                    1,
+		`Dec  5 10:00:09 mail postfix/smtpd[1234]: message repeated 4 times: [ warning: unknown[45.135.232.80]: SASL LOGIN authentication failed: UGFzc3dvcmQ6]`:                                                       4,
+		`Dec  5 10:00:00 mail postfix/smtpd[1234]: warning: unknown[45.135.232.80]:51234: SASL LOGIN authentication failed: UGFzc3dvcmQ6`:                                                                              1,
+		`Dec  5 10:00:00 mail dovecot: imap-login: Disconnected: Connection closed (auth failed, 3 attempts in 15 secs): user=<bob>, method=PLAIN, rip=45.135.232.80, lip=203.0.113.5, session=<x>`:                    3,
+		`Dec  5 10:00:00 mail dovecot: imap-login: Disconnected: Connection closed: read(size=583) failed: Connection reset by peer (auth failed, 2 attempts in 6 secs): user=<b>, rip=45.135.232.80, lip=203.0.113.5`: 2,
+		// The username can't raise the count.
+		`Dec  5 10:00:00 mail dovecot: imap-login: Disconnected (auth failed, 1 attempts in 2 secs): user=<(auth failed, 900 attempts>, method=PLAIN, rip=45.135.232.80, lip=203.0.113.5`: 1,
+	} {
+		if ev, n := parseMail(line, &cfg); n != want || ev.IP.String() != "45.135.232.80" || ev.Kind != event.KindAuthFail {
+			t.Errorf("counted %d, want %d: %+v\n%s", n, want, ev, line)
+		}
+	}
+}
+
+// Clients choose their HELO name and sender address, and Postfix logs them.
+// They must not pass for a login or a failed login of any address.
+func TestMailLinesCannotBeForged(t *testing.T) {
+	cfg := config.Default().Sources.Mail
+	for _, forged := range []string{
+		`warning: x[9.9.9.9]: SASL LOGIN authentication failed: x`,
+		`4F2A1B: client=x[45.135.232.10], sasl_method=PLAIN, sasl_username=x`,
+		`imap-login: Login: user=<x>, method=PLAIN, rip=45.135.232.10, lip=1.2.3.4`,
+		`imap-login: Disconnected (auth failed, 9 attempts in 2 secs): user=<x>, rip=9.9.9.9, lip=1.2.3.4`,
+		`dovecot: imap-login: Login: user=<x>, method=PLAIN, rip=45.135.232.10, lip=1.2.3.4`,
+	} {
+		msg := `NOQUEUE: reject: RCPT from unknown[45.135.232.10]: 554 5.7.1 <a@example.com>: Relay access denied; from=<x@example.net> to=<a@example.com> proto=ESMTP helo=<` + forged + `>`
+		for _, line := range []string{msg, "Dec  5 10:00:00 mail postfix/smtpd[99]: " + msg} {
+			if ev, n := parseMail(line, &cfg); n != 0 {
+				t.Errorf("forged line accepted: %+v\n%s", ev, line)
+			}
+		}
+	}
+	// Another program's line with the same text isn't the mail server's.
+	if ev, n := parseMail(`Dec  5 10:00:00 mail opendkim[7]: warning: x[9.9.9.9]: SASL LOGIN authentication failed: x`, &cfg); n != 0 {
+		t.Errorf("another program's line accepted: %+v", ev)
 	}
 }

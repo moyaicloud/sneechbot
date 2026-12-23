@@ -35,7 +35,7 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
 
 | Source | Reported once an address… | AbuseIPDB categories |
 |---|---|---|
-| **SSH** | fails 5 logins in 10 minutes, or makes 3 scanner connections (no handshake) | Brute-Force, SSH (Port Scan for scanners) |
+| **SSH** | fails 5 logins in 10 minutes or 20 in a day, tries 5 different made-up usernames in a day, or makes 3 scanner connections in 10 minutes (no valid handshake) | Brute-Force, SSH (Port Scan for scanners) |
 | **fail2ban** | is banned by any jail | per jail, e.g. `sshd` → Brute-Force, SSH |
 | **Web server** | sends 1 exploit attempt (Log4Shell, path traversal …), or probes 3 **different** sensitive paths your server refused, within 24 hours | Web App Attack; Bad Web Bot for probes |
 | **Mail server** | fails 5 logins in 10 minutes (SMTP, IMAP, POP3) | Brute-Force |

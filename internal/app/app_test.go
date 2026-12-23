@@ -31,6 +31,13 @@ func newTestApp(t *testing.T) *App {
 	cfg := config.Default()
 	cfg.AbuseIPDB.DryRun = true
 	cfg.Storage.Path = filepath.Join(t.TempDir(), "t.db")
+	return appWith(t, cfg)
+}
+
+// appWith starts an app with the given config, for example a second one on
+// the same database, like after a restart.
+func appWith(t *testing.T, cfg *config.Config) *App {
+	t.Helper()
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}

@@ -167,17 +167,22 @@ type UFW struct {
 
 // SSH configures the sshd log source.
 type SSH struct {
-	Enabled          bool     `yaml:"enabled"`
-	Mode             string   `yaml:"mode"` // file | journald
-	Path             string   `yaml:"path"`
-	Journalctl       string   `yaml:"journalctl"`
-	FromStart        bool     `yaml:"from_start"`
-	Threshold        int      `yaml:"threshold"`
-	Window           Duration `yaml:"window"`
-	Categories       []int    `yaml:"categories"`
-	ScanThreshold    int      `yaml:"scan_threshold"`
-	ScanCategories   []int    `yaml:"scan_categories"`
-	IncludeUsernames string   `yaml:"include_usernames"` // invalid_only | none
+	Enabled    bool     `yaml:"enabled"`
+	Mode       string   `yaml:"mode"` // file | journald
+	Path       string   `yaml:"path"`
+	Journalctl string   `yaml:"journalctl"`
+	FromStart  bool     `yaml:"from_start"`
+	Threshold  int      `yaml:"threshold"`
+	Window     Duration `yaml:"window"`
+	// DailyThreshold and DailyUsernames catch attackers who try too slowly
+	// for Threshold: this many failed logins, or this many different
+	// usernames that do not exist, within 24 hours. 0 turns one off.
+	DailyThreshold   int    `yaml:"daily_threshold"`
+	DailyUsernames   int    `yaml:"daily_usernames"`
+	Categories       []int  `yaml:"categories"`
+	ScanThreshold    int    `yaml:"scan_threshold"`
+	ScanCategories   []int  `yaml:"scan_categories"`
+	IncludeUsernames string `yaml:"include_usernames"` // invalid_only | none
 }
 
 // Fail2ban configures the fail2ban log source.
@@ -272,6 +277,8 @@ func Default() *Config {
 				Journalctl:       "journalctl",
 				Threshold:        5,
 				Window:           Duration(10 * time.Minute),
+				DailyThreshold:   20,
+				DailyUsernames:   5,
 				Categories:       []int{18, 22},
 				ScanThreshold:    3,
 				ScanCategories:   []int{14, 22},
@@ -492,6 +499,9 @@ func (c *Config) Validate() error {
 		}
 		if s.Threshold < 1 || s.ScanThreshold < 1 {
 			add("sources.ssh.threshold and scan_threshold must be at least 1")
+		}
+		if s.DailyThreshold < 0 || s.DailyThreshold == 1 || s.DailyUsernames < 0 || s.DailyUsernames == 1 {
+			add("sources.ssh.daily_threshold and daily_usernames must be 0 (off) or at least 2")
 		}
 		if s.Window.D() < time.Second {
 			add("sources.ssh.window must be at least 1s")

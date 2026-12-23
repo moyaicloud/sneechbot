@@ -69,6 +69,8 @@ sources:
     from_start: false        # true = also read what is already in the file on first start
     threshold: 5             # failed logins ...
     window: 10m              # ... within this window trigger a report
+    daily_threshold: 20      # slow attackers: failed logins in 24 hours (0 = off)
+    daily_usernames: 5       # ... or different usernames that don't exist (0 = off)
     categories: [18, 22]     # Brute-Force, SSH
     scan_threshold: 3        # handshake-less connections (scanners) in the window
     scan_categories: [14, 22] # Port Scan, SSH

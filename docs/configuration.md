@@ -129,15 +129,19 @@ Under `sources: ssh:`. Reads failed logins from sshd's log.
 | `mode` | `file` | `file` reads `path`. `journald` reads the systemd journal (systemd install only), for servers without `/var/log/auth.log`. |
 | `path` | `/var/log/auth.log` | The SSH log file. It's `/var/log/secure` on RHEL, Rocky and Alma, where it's readable only by root, so use `journald` there. |
 | `threshold`, `window` | `5`, `10m` | This many failed logins within the window trigger a report. |
+| `daily_threshold` | `20` | Catches attackers who try too slowly for `threshold`: this many failed logins with a password within 24 hours. `0` turns it off. |
+| `daily_usernames` | `5` | The same for this many **different** usernames that don't exist on your server. `0` turns it off. |
 | `categories` | `[18, 22]` | Brute-Force, SSH. |
 | `scan_threshold` | `3` | Connections that never complete the SSH handshake (scanners), within the window. |
 | `scan_categories` | `[14, 22]` | Port Scan, SSH. |
 | `include_usernames` | `invalid_only` | List the **non-existent** usernames an attacker tried in the report. `none` lists none. Real account names are never listed. |
 | `from_start` | `false` | On first start, also read what's already in the file. |
 
-What counts as a failure:
-- `Failed password`, `Invalid user`, an authentication abandoned before login, and "maximum authentication attempts exceeded".
-- Scanner signs: no SSH identification string, a bad banner, a bad protocol version, or no matching key exchange.
+What counts as a failed login:
+- **Every wrong password, once.** sshd writes up to four lines about one try, and rsyslog can merge several tries into "message repeated 5 times"; sneechbot counts the tries, not the lines. Tries on accounts that exist but may not log in (`AllowUsers`, `DenyUsers`) count as well.
+- **A connection that gives up without trying a password,** for example because its key was refused, counts once. It counts toward `threshold`, but not toward `daily_threshold`: a backup job of your own with a broken key looks the same.
+
+What counts as a scan: something other than SSH sent to the port, a bad protocol version, or no matching key exchange. A client that only connects and leaves isn't counted on current OpenSSH versions, since uptime monitors do that too.
 
 ### fail2ban
 
@@ -240,7 +244,7 @@ Under `sources: mail:`. Off by default: turn it on if the server runs a mail ser
 | `categories` | `[18]` | Brute-Force. |
 
 What counts:
-- **Failed logins:** Postfix SMTP AUTH (`SASL … authentication failed`, on port 25 and submission) and Dovecot IMAP, POP3, submission and ManageSieve (`auth failed`).
+- **Failed logins:** Postfix SMTP AUTH (`SASL … authentication failed`, on port 25 and submission) and Dovecot IMAP, POP3, submission and ManageSieve (`auth failed`). Every wrong password counts, also when one log line stands for several.
 - **Successful logins:** Postfix `sasl_username` and Dovecot `Login:` make the address trusted (see [Trusting successful logins](#trusting-successful-logins)).
 - **No usernames:** mail usernames are often real email addresses of your users, so they're never stored or reported.
 

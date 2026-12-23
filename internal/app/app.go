@@ -63,7 +63,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 	}
 
 	src := cfg.Sources
-	a.Detector = detect.New(map[string]detect.Rule{
+	rules := map[string]detect.Rule{
 		event.RuleSSHAuth:  {Threshold: src.SSH.Threshold, Window: src.SSH.Window.D()},
 		event.RuleSSHScan:  {Threshold: src.SSH.ScanThreshold, Window: src.SSH.Window.D()},
 		event.RuleFail2ban: {Threshold: 1, Window: time.Hour},
@@ -72,7 +72,14 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		// Web: an exploit counts on its own; probes from distinct refused paths.
 		event.RuleWeb: {Window: src.Webserver.Window.D(), MinPorts: src.Webserver.ProbeThreshold, Noun: "paths",
 			InstantKinds: []string{event.KindExploit}},
-	}, cfg.IgnorePrefixes, cfg.Testing.AllowPrivateIPs)
+	}
+	if n := src.SSH.DailyThreshold; n > 0 {
+		rules[event.RuleSSHDay] = detect.Rule{Threshold: n, Window: 24 * time.Hour}
+	}
+	if n := src.SSH.DailyUsernames; n > 0 {
+		rules[event.RuleSSHNames] = detect.Rule{MinPorts: n, Noun: "usernames", Window: 24 * time.Hour}
+	}
+	a.Detector = detect.New(rules, cfg.IgnorePrefixes, cfg.Testing.AllowPrivateIPs)
 
 	var api reporter.API
 	if cfg.AbuseIPDB.APIKey != "" {
@@ -167,8 +174,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	now := func() time.Time { return a.Now() }
 	src := a.Cfg.Sources
-	// Before any source or the pipeline runs: the detector is not safe for
-	// concurrent use.
+	// Before any source or the pipeline runs, so stored events are counted
+	// before new ones.
 	if err := a.Replay(ctx); err != nil && ctx.Err() == nil {
 		a.Log.Error("restore detector state", "err", err)
 	}
@@ -281,52 +288,88 @@ func (a *App) logStartup() {
 // startup.
 const replayLimit = 100_000
 
-// Replay feeds the stored events of the sources with long windows (the
-// honeypot and the web server, 24 h by default) back into the detector, so a
-// restart does not reset their counts: an address that hit some ports before
-// the restart and more after is still reported. Addresses already reported
-// stay in cooldown (Reporter.Trigger checks), so nothing is reported twice.
+// Replay feeds the stored events of the rules with long windows (24 h by
+// default) back into the detector, so a restart does not reset their counts:
+// an address that hit some ports before the restart and more after is still
+// reported. Events that were already reported, or whose report was
+// cancelled, do not count again.
 func (a *App) Replay(ctx context.Context) error {
 	src := &a.Cfg.Sources
 	if h := &src.Honeypot; h.Enabled {
-		err := a.replay(ctx, event.SourceHoneypot, h.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
-			p, ok := sources.HoneypotPortConfig(r.Port, h.Ports)
+		err := a.replay(ctx, event.SourceHoneypot, h.Window.D(), func(ev event.Event) []event.Event {
+			p, ok := sources.HoneypotPortConfig(ev.Port, h.Ports)
 			if !ok {
-				return event.Event{}, false // the port is no longer a decoy
+				return nil // the port is no longer a decoy
 			}
-			return event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleHoneypot,
-				Port: r.Port, Detail: r.Detail, Categories: sources.HoneypotCategories(p, r.Kind)}, true
+			ev.Rule, ev.Categories = event.RuleHoneypot, sources.HoneypotCategories(p, ev.Kind)
+			return []event.Event{ev}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if s := &src.SSH; s.Enabled && (s.DailyThreshold > 0 || s.DailyUsernames > 0) {
+		err := a.replay(ctx, event.SourceSSH, 24*time.Hour, func(ev event.Event) []event.Event {
+			ev.Key, ev.Categories = ev.Username, s.Categories
+			return daily(ev)
 		})
 		if err != nil {
 			return err
 		}
 	}
 	if wb := &src.Webserver; wb.Enabled {
-		return a.replay(ctx, event.SourceWeb, wb.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
-			sig := websig.Classify(websig.ParseDetail(r.Detail))
-			ev := event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleWeb, Detail: r.Detail}
-			switch r.Kind {
+		return a.replay(ctx, event.SourceWeb, wb.Window.D(), func(ev event.Event) []event.Event {
+			sig := websig.Classify(websig.ParseDetail(ev.Detail))
+			ev.Rule = event.RuleWeb
+			switch ev.Kind {
 			case event.KindExploit:
 				ev.Categories = wb.Categories
 			case event.KindProbe:
 				ev.Categories, ev.Key = wb.ProbeCategories, sig.Path
 			default:
-				return event.Event{}, false
+				return nil
 			}
 			for _, p := range wb.IgnorePaths {
 				if p != "" && strings.HasPrefix(sig.Path, strings.ToLower(p)) {
-					return event.Event{}, false
+					return nil
 				}
 			}
-			return ev, true
+			return []event.Event{ev}
 		})
 	}
 	return nil
 }
 
-func (a *App) replay(ctx context.Context, source string, window time.Duration,
-	build func(store.EventRow, netip.Addr) (event.Event, bool)) error {
-	rows, err := a.Store.EventsBySource(ctx, source, a.Now().Add(-window), replayLimit)
+// daily returns a failed SSH login once for each of the daily rules it counts
+// toward. A connection that gave up without trying a password is no failed
+// login there, because a backup job of your own with a broken key looks the
+// same. A made-up username always counts: on a server that accepts only
+// keys, it is all an attacker leaves.
+func daily(ev event.Event) []event.Event {
+	if ev.Source != event.SourceSSH || (ev.Kind != event.KindAuthFail && ev.Kind != event.KindInvalidUser) {
+		return nil
+	}
+	var out []event.Event
+	if ev.Detail != event.DetailAbandoned {
+		ev.Rule = event.RuleSSHDay
+		out = append(out, ev)
+	}
+	if ev.Key != "" {
+		ev.Rule = event.RuleSSHNames
+		out = append(out, ev)
+	}
+	return out
+}
+
+// replay gives the detector the stored events of one source. build sets what
+// is not stored: the rule, the categories and the key.
+func (a *App) replay(ctx context.Context, source string, window time.Duration, build func(event.Event) []event.Event) error {
+	since := a.Now().Add(-window)
+	rows, err := a.Store.EventsBySource(ctx, source, since, replayLimit)
+	if err != nil {
+		return err
+	}
+	handled, err := a.Store.HandledUntil(ctx, since)
 	if err != nil {
 		return err
 	}
@@ -334,19 +377,18 @@ func (a *App) replay(ctx context.Context, source string, window time.Duration,
 	queued := 0
 	for _, r := range rows {
 		ip, err := netip.ParseAddr(r.IP)
-		if err != nil || a.Detector.IsIgnored(ip) || a.allow.allowed(ip, a.Now()) {
+		if err != nil || a.Detector.IsIgnored(ip) || a.allow.allowed(ip, a.Now()) || !r.Time.After(handled[r.IP]) {
 			continue
 		}
-		ev, ok := build(r, ip)
-		if !ok {
-			continue
-		}
-		ips[r.IP] = true
-		if t := a.Detector.Observe(ev); t != nil {
-			if err := a.Reporter.Trigger(ctx, t); err != nil {
-				return err
+		for _, ev := range build(event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Port: r.Port,
+			Username: r.Username, Detail: r.Detail}) {
+			ips[r.IP] = true
+			if t := a.Detector.Observe(ev); t != nil {
+				if err := a.Reporter.Trigger(ctx, t); err != nil {
+					return err
+				}
+				queued++
 			}
-			queued++
 		}
 	}
 	a.tracked.Store(int64(a.Detector.Tracked()))
@@ -434,9 +476,11 @@ func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
 		a.Log.Error("store events", "count", len(keep), "err", err)
 	}
 	for _, ev := range keep {
-		if t := a.Detector.Observe(ev); t != nil {
-			if err := a.Reporter.Trigger(ctx, t); err != nil && ctx.Err() == nil {
-				a.Log.Error("queue report", "ip", t.IP, "err", err)
+		for _, ev := range append([]event.Event{ev}, daily(ev)...) {
+			if t := a.Detector.Observe(ev); t != nil {
+				if err := a.Reporter.Trigger(ctx, t); err != nil && ctx.Err() == nil {
+					a.Log.Error("queue report", "ip", t.IP, "err", err)
+				}
 			}
 		}
 	}

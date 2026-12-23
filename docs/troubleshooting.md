@@ -52,7 +52,7 @@ Work through these in order:
 1. **Is it still in dry run?** The dashboard shows a "Dry run" label, and reports are listed with status `dry_run`. Set `abuseipdb.dry_run: false`, then restart.
 2. **Is it waiting?** A queued report waits until its address has been quiet for 6 hours (at most 24 hours). Check the queue on the overview: it shows when each report will go out.
 3. **Are the sources Up and counting events?** See the Sources panel.
-4. **Is the address below the threshold?** Look it up at `/ip/<address>` on the dashboard. An address that hasn't been reported shows the thresholds it hasn't reached.
+4. **Is the address below the thresholds?** Look it up at `/ip/<address>` on the dashboard. An address that hasn't been reported shows what it takes to be reported.
 5. **Is it ignored or trusted?** Addresses in `ignore`, private ones, and those on the dashboard's **Allowlist** page are never reported. The allowlist includes every address that logged in successfully over SSH or to your mail server, for 30 days after its last login. An address's page says if it's on the allowlist, and why.
 6. **Was it reported recently?** The same address is reported at most once per `report_cooldown` (24 h).
 

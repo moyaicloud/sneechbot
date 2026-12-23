@@ -152,6 +152,10 @@ var migrations = []string{
 			FROM allowlist a WHERE a.reason LIKE 'login:%')
 		WHERE failures >= 10 OR reported > 0;
 	DELETE FROM allowlist WHERE ip IN (SELECT ip FROM break_ins);`,
+
+	// 5: when a report was cancelled, so that a restart does not count the
+	// events before it again.
+	`ALTER TABLE reports ADD COLUMN cancelled_at INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store wraps the SQLite database.
@@ -462,6 +466,29 @@ func (s *Store) LastReported(ctx context.Context, ip string) (time.Time, error) 
 	err := s.db.QueryRowContext(ctx,
 		`SELECT MAX(sent_at) FROM reports WHERE ip = ? AND status IN ('sent', 'dry_run')`, ip).Scan(&v)
 	return fromNull(v), err
+}
+
+// HandledUntil returns, for each address with a report sent or cancelled
+// after since, when that last happened. Its events up to then are dealt with.
+func (s *Store) HandledUntil(ctx context.Context, since time.Time) (map[string]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT ip, MAX(MAX(COALESCE(sent_at, 0), cancelled_at)) FROM reports
+		 WHERE status IN ('sent', 'dry_run', 'cancelled') AND MAX(COALESCE(sent_at, 0), cancelled_at) >= ?
+		 GROUP BY ip`, unix(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var ip string
+		var at int64
+		if err := rows.Scan(&ip, &at); err != nil {
+			return nil, err
+		}
+		out[ip] = fromUnix(at)
+	}
+	return out, rows.Err()
 }
 
 // UpsertPending creates the pending report for ip, or merges categories and

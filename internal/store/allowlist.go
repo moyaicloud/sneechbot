@@ -110,9 +110,10 @@ func scanAllow(rows *sql.Rows) ([]AllowEntry, error) {
 
 // CancelPending cancels ip's queued report, if any, noting why. It reports
 // whether there was one.
-func (s *Store) CancelPending(ctx context.Context, ip, why string) (bool, error) {
+func (s *Store) CancelPending(ctx context.Context, ip, why string, now time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE reports SET status = 'cancelled', error = ? WHERE ip = ? AND status = 'pending'`, why, ip)
+		`UPDATE reports SET status = 'cancelled', error = ?, cancelled_at = ? WHERE ip = ? AND status = 'pending'`,
+		why, unix(now), ip)
 	if err != nil {
 		return false, err
 	}
@@ -122,11 +123,11 @@ func (s *Store) CancelPending(ctx context.Context, ip, why string) (bool, error)
 
 // CancelReport cancels one queued report and returns its address, or ""
 // if it was no longer queued.
-func (s *Store) CancelReport(ctx context.Context, id int64, why string) (string, error) {
+func (s *Store) CancelReport(ctx context.Context, id int64, why string, now time.Time) (string, error) {
 	var ip string
 	err := s.db.QueryRowContext(ctx,
-		`UPDATE reports SET status = 'cancelled', error = ? WHERE id = ? AND status = 'pending' RETURNING ip`,
-		why, id).Scan(&ip)
+		`UPDATE reports SET status = 'cancelled', error = ?, cancelled_at = ? WHERE id = ? AND status = 'pending' RETURNING ip`,
+		why, unix(now), id).Scan(&ip)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

@@ -56,7 +56,10 @@ type Deps struct {
 	Actions Actions
 	// SendTime says when a pending report will be sent, given the time of
 	// the address's newest event. Optional.
-	SendTime  func(rep store.Report, lastEvent time.Time) time.Time
+	SendTime func(rep store.Report, lastEvent time.Time) time.Time
+	// Alerts describes the chat services the owner gets messages on. Nil
+	// means that none is set up.
+	Alerts    func() []event.Status
 	Version   string
 	StartedAt time.Time
 	Logger    *slog.Logger
@@ -298,6 +301,7 @@ type overviewPage struct {
 	Meters    []meter
 	QuotaNote string
 	Sources   []event.Status
+	Alerts    []event.Status // the chat services
 	Pipeline  PipelineStats
 	Daily     []store.DayCount
 	DailySVG  template.HTML
@@ -350,7 +354,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	p.DailySVG = DailyColumns(p.Daily)
 	p.HourlySVG = HourlyStacked(p.Hourly)
-	p.Sources = s.d.Health.Snapshot()
+	p.Sources, p.Alerts = s.d.Health.Snapshot(), s.alerts()
 	p.Pipeline = s.d.Pipeline()
 
 	quotas, err := s.d.Store.Quotas(ctx)
@@ -776,10 +780,19 @@ func (s *Server) statsJSON(w http.ResponseWriter, r *http.Request) {
 		"quotas":     quotas,
 		"reporter":   s.d.Reporter(),
 		"sources":    s.d.Health.Snapshot(),
+		"alerts":     s.alerts(),
 		"pipeline":   s.d.Pipeline(),
 		"daily":      daily,
 		"hourly":     hourly,
 	})
+}
+
+// alerts describes the chat services, if there are any.
+func (s *Server) alerts() []event.Status {
+	if s.d.Alerts == nil {
+		return []event.Status{}
+	}
+	return s.d.Alerts()
 }
 
 func (s *Server) reportsJSON(w http.ResponseWriter, r *http.Request) {

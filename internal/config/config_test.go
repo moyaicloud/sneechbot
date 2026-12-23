@@ -1,8 +1,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -27,10 +29,49 @@ func TestLoadDefaultsDryRun(t *testing.T) {
 	}
 }
 
-func TestExampleConfigIsValid(t *testing.T) {
-	t.Setenv("ABUSEIPDB_API_KEY", "test-key")
-	if _, err := Load("../../config.example.yml"); err != nil {
-		t.Fatal(err)
+// The example says that it shows the defaults, and to delete what you don't
+// change. So deleting a line must not change anything.
+func TestExampleConfigShowsTheDefaults(t *testing.T) {
+	t.Setenv("ABUSEIPDB_API_KEY", "")
+	flat := func(path string) map[string]string {
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		var walk func(name string, v reflect.Value)
+		walk = func(name string, v reflect.Value) {
+			switch v.Kind() {
+			case reflect.Struct:
+				for i := range v.NumField() {
+					walk(name+"."+v.Type().Field(i).Name, v.Field(i))
+				}
+			case reflect.Slice:
+				out[name+" (number of entries)"] = fmt.Sprint(v.Len())
+				for i := range v.Len() {
+					walk(fmt.Sprintf("%s[%d]", name, i), v.Index(i))
+				}
+			case reflect.Pointer:
+				if !v.IsNil() {
+					walk(name, v.Elem())
+				}
+			default:
+				out[name] = fmt.Sprintf("%#v", v)
+			}
+		}
+		walk("", reflect.ValueOf(*c))
+		return out
+	}
+	example, defaults := flat("../../config.example.yml"), flat(write(t, "{}"))
+	for name, v := range defaults {
+		if example[name] != v {
+			t.Errorf("%s is %s without a setting, but the example shows %q", name, v, example[name])
+		}
+	}
+	for name, v := range example {
+		if _, ok := defaults[name]; !ok {
+			t.Errorf("the example sets %s to %s, which is not a default", name, v)
+		}
 	}
 }
 
@@ -50,11 +91,11 @@ func TestValidationErrors(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "")
 	t.Setenv("SNEECHBOT_WEB_PASSWORD", "")
 	cases := map[string]string{
-		"no key":         "{}",
+		"no key":         "abuseipdb: {dry_run: false}",
 		"short cooldown": "abuseipdb: {dry_run: true, report_cooldown: 5m}",
 		"public no pass": "abuseipdb: {dry_run: true}\nweb: {listen: '0.0.0.0:8080'}",
 		"bad category":   "abuseipdb: {dry_run: true}\nsources: {ssh: {categories: [99]}}",
-		"private live":   "abuseipdb: {api_key: x}\ntesting: {allow_private_ips: true}",
+		"private live":   "abuseipdb: {dry_run: false, api_key: x}\ntesting: {allow_private_ips: true}",
 		"bad ignore":     "abuseipdb: {dry_run: true}\nignore: ['not-an-ip']",
 		"unknown field":  "abuseipdb: {dry_run: true, typo_field: 1}",
 		"dup honeypot":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}, {port: 2222}]}}",

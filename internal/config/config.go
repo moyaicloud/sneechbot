@@ -47,6 +47,7 @@ type Config struct {
 	Trust     Trust     `yaml:"trust"`
 	Sources   Sources   `yaml:"sources"`
 	Web       Web       `yaml:"web"`
+	Notify    Notify    `yaml:"notify"`
 	Storage   Storage   `yaml:"storage"`
 	Testing   Testing   `yaml:"testing"`
 
@@ -239,6 +240,27 @@ type Web struct {
 	RefreshSeconds int    `yaml:"refresh_seconds"`
 }
 
+// Notify decides which messages the owner gets on Discord, Telegram or ntfy.
+type Notify struct {
+	BreakIn      bool   `yaml:"break_in"`
+	Problems     bool   `yaml:"problems"`
+	DailySummary bool   `yaml:"daily_summary"`
+	SummaryTime  string `yaml:"summary_time"` // "08:00", in the server's time zone
+	NewLogin     bool   `yaml:"new_login"`
+	// ServerName is added to every message, to tell several servers apart.
+	ServerName string `yaml:"server_name"`
+	// DashboardURL is where the dashboard is reached, for links in messages.
+	DashboardURL string `yaml:"dashboard_url"`
+
+	// Where the messages go. These only come from the environment: whoever
+	// knows them can write to you, or read along.
+	DiscordWebhook string `yaml:"-"`
+	TelegramToken  string `yaml:"-"`
+	TelegramChat   string `yaml:"-"`
+	NtfyURL        string `yaml:"-"`
+	NtfyToken      string `yaml:"-"`
+}
+
 // Storage configures the SQLite database.
 type Storage struct {
 	Path                string `yaml:"path"`
@@ -259,6 +281,7 @@ func Default() *Config {
 		LogLevel: "info",
 		AbuseIPDB: AbuseIPDB{
 			BaseURL:          "https://api.abuseipdb.com/api/v2/",
+			DryRun:           true, // nothing goes out until the owner says so
 			ReportCooldown:   Duration(24 * time.Hour),
 			QuietPeriod:      Duration(6 * time.Hour),
 			MaxWait:          Duration(24 * time.Hour),
@@ -358,6 +381,7 @@ func Default() *Config {
 			Username:       "admin",
 			RefreshSeconds: 30,
 		},
+		Notify: Notify{BreakIn: true, Problems: true, DailySummary: true, SummaryTime: "08:00"},
 		Storage: Storage{
 			Path:                "/var/lib/sneechbot/sneechbot.db",
 			RetentionDays:       90,
@@ -407,6 +431,12 @@ func (c *Config) ApplyEnv() {
 	if v := strings.TrimSpace(os.Getenv("SNEECHBOT_WEB_PORT")); v != "" {
 		c.Web.Listen = WithPort(c.Web.Listen, v)
 	}
+	n := &c.Notify
+	n.DiscordWebhook = strings.TrimSpace(os.Getenv("SNEECHBOT_DISCORD_WEBHOOK"))
+	n.TelegramToken = strings.TrimSpace(os.Getenv("SNEECHBOT_TELEGRAM_TOKEN"))
+	n.TelegramChat = strings.TrimSpace(os.Getenv("SNEECHBOT_TELEGRAM_CHAT"))
+	n.NtfyURL = strings.TrimSpace(os.Getenv("SNEECHBOT_NTFY_URL"))
+	n.NtfyToken = strings.TrimSpace(os.Getenv("SNEECHBOT_NTFY_TOKEN"))
 }
 
 // WithPort replaces the port of a listen address and keeps its host
@@ -682,6 +712,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	c.Notify.validate(add)
+
 	if c.Storage.Path == "" {
 		add("storage.path is required")
 	}
@@ -696,11 +728,14 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// Notes lists settings that no longer do anything, in words for the owner. An
-// old config file keeps loading; `verify` and the startup log say what is
-// left over in it.
+// Notes lists settings that have no effect, in words for the owner. An old
+// config file keeps loading; `verify` and the startup log say what is left
+// over in it.
 func (c *Config) Notes() []string {
 	var out []string
+	if n := c.Notify; n.TelegramToken != "" && n.TelegramChat == "" {
+		out = append(out, "SNEECHBOT_TELEGRAM_CHAT is not set, so nothing is sent on Telegram. `sudo sneechbot verify notify` shows your chat ID.")
+	}
 	if u := c.Sources.UFW; u.MinPorts != 0 || u.Window != 0 || len(u.Categories) > 0 {
 		out = append(out, "sources.ufw: min_ports, window and categories do nothing any more and can be deleted. "+
 			"Blocked connections are shown on the dashboard but never reported, because AbuseIPDB accepts only completed connections.")

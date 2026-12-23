@@ -94,6 +94,7 @@ h3 { font-size: 14px; }
 .small { font-size: 12px; }
 .mono { font-family: var(--mono); font-size: 13px; }
 .wrap { overflow-wrap: anywhere; }
+td > .wrap { min-width: 190px; } /* on a phone, scroll the table rather than squeeze the text */
 .nowrap { white-space: nowrap; }
 .ellipsis { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -146,6 +147,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 8px; display: flex;
 }
 .card > h2 { margin-bottom: 12px; display: flex; align-items: baseline; flex-wrap: wrap; }
 .card > h2 .more { margin-left: auto; font-size: 13px; font-weight: 400; }
+.card > h3 { margin: 18px 0 8px; }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap: 16px; }
 
 /* ---- stat tiles ---- */
@@ -305,7 +307,6 @@ table.data td.empty { color: var(--ink-2); text-align: center; padding: 24px; }
 .w-99{width:99%} .w-100{width:100%}
 
 /* ---- actions ---- */
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .action-bar { margin: 0 0 16px; }
 .action-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .inline-form { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0; }

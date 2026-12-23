@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with the dashboard's **Sources** panel and the log. Every source shows **Up** or **Down**, with the reason.
+Start with the dashboard's **Sources** panel and the log. Every source shows **OK** or **Down**, with the reason.
 
 ```bash
 sudo journalctl -u sneechbot -n 50
@@ -15,6 +15,7 @@ For Docker, use `docker compose logs --tail 50` instead.
 - [Nothing is reported](#nothing-is-reported)
 - [Reporting is paused](#reporting-is-paused)
 - [Someone broke in](#someone-broke-in)
+- [Alerts don't arrive](#alerts-dont-arrive)
 - [Dashboard](#dashboard)
 - [fail2ban](#fail2ban)
 - [Building and installing](#building-and-installing)
@@ -43,15 +44,26 @@ For Docker, use `docker compose logs --tail 50` instead.
 | Web: `no such file` | The access log doesn't exist yet, or `paths` names the wrong file. nginx: `/var/log/nginx/access.log`; Apache: `/var/log/apache2/access.log`. |
 | Web: `… requests skipped: the log shows Cloudflare's addresses` | The website is behind Cloudflare, and the web server logs Cloudflare's addresses instead of your visitors'. Set up nginx's `real_ip` or Apache's `mod_remoteip` as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/), then restart sneechbot. |
 | Mail: `no such file` | There's no `/var/log/mail.log` (Debian 12+, no `rsyslog`). Set `sources.mail.mode: journald` (systemd install). If the server doesn't run a mail server, set `sources.mail.enabled: false`. |
+| Database: `database or disk is full`, `disk I/O error`, `attempt to write a readonly database` | sneechbot can't store anything. It stops reading and reporting until it can, and then catches up with the logs, so nothing is lost. Check the free space with `df -h /var/lib/sneechbot`, and see [Free some disk space](#free-some-disk-space). |
 | Honeypot port: `address already in use` | A real service uses that port. Pick another one in `sources.honeypot.ports`, and open it in the firewall. |
-| Honeypot port: `the firewall blocks this port` | The firewall logged a block on the decoy port, so attackers never reach it. Open it, for example `sudo ufw allow 2222/tcp`. It turns **Up** with the next connection that gets through. Also check your cloud provider's firewall panel. |
+| Honeypot port: `the firewall blocks this port` | The firewall logged a block on the decoy port, so attackers never reach it. Open it, for example `sudo ufw allow 2222/tcp`. It turns **OK** with the next connection that gets through. Also check your cloud provider's firewall panel. |
+
+### Free some disk space
+
+See what takes the most space:
+
+```bash
+sudo du -xh / --max-depth=2 2>/dev/null | sort -h | tail -15
+```
+
+The usual ones on a small server are old journal files (`sudo journalctl --vacuum-size=200M`), downloaded packages (`sudo apt clean`) and unused Docker images (`docker image prune`). sneechbot's own database is `/var/lib/sneechbot/sneechbot.db`; to make it smaller, lower `storage.retention_days` and `sources.ufw.retention_days`.
 
 ## Nothing is reported
 
 Work through these in order:
 1. **Is it still in dry run?** The dashboard shows a "Dry run" label, and reports are listed with status `dry_run`. Set `abuseipdb.dry_run: false`, then restart.
 2. **Is it waiting?** A queued report waits until its address has been quiet for 6 hours (at most 24 hours). Check the queue on the overview: it shows when each report will go out.
-3. **Are the sources Up and counting events?** See the Sources panel.
+3. **Are the sources OK, and counting events?** See the Sources panel.
 4. **Is the address below the thresholds?** Look it up at `/ip/<address>` on the dashboard. An address that hasn't been reported shows what it takes to be reported.
 5. **Is it ignored or trusted?** Addresses in `ignore`, private ones, and those on the dashboard's **Allowlist** page are never reported. The allowlist includes every address that logged in successfully over SSH or to your mail server, for 30 days after its last login. An address's page says if it's on the allowlist, and why.
 6. **Was it reported recently?** The same address is reported at most once per `report_cooldown` (24 h).
@@ -98,6 +110,31 @@ If it wasn't you, someone knows a password on your server. Press **Not me**, the
    On Fedora and Red Hat the service is called `sshd`. Check the result with `sudo sshd -T | grep -i passwordauthentication`: it must say `no`. Keep your session open until a new login with your key works.
 
 For a **mail login**, give that mailbox a new password, then look for forwarding rules you didn't set up and for mail you didn't send (`mailq`).
+
+## Alerts don't arrive
+
+Send yourself a test message. It says what's wrong with each service:
+
+```bash
+sudo sneechbot verify notify
+```
+
+With Docker, use `docker compose exec sneechbot sneechbot verify notify`, after `docker compose up -d` if you changed `.env`.
+
+| What it says, or what happens | Fix |
+|---|---|
+| `no chat service is set up` | The secrets aren't in the env file, or the line still starts with `#`. The file is `/etc/sneechbot/sneechbot.env` (Docker: `.env`). |
+| The test arrives, but real messages don't | Restart sneechbot, so that it uses the new settings: `sudo systemctl restart sneechbot`. Also check that the message is turned on under [`notify:`](configuration.md#alerts). |
+| `Discord doesn't know the webhook` | The webhook was deleted, or its URL wasn't copied completely. Create a new one. |
+| `Telegram doesn't know the bot token` | Copy it again from @BotFather. It's the whole text, such as `123456789:AAF…`. |
+| `Telegram: … chat not found`, or `bot can't initiate conversation` | A Telegram bot can only write to you after you wrote to it. Open your bot, press **Start**, and check the chat ID. In a group, add the bot as a member. |
+| `verify notify` lists no Telegram chat | Write something to your bot, then try again. In a group, write `/start@<your bot>`: a bot doesn't see other messages there. |
+| `ntfy doesn't let sneechbot write to the topic` | The topic is protected. Put an access token of yours into `SNEECHBOT_NTFY_TOKEN`. |
+| `ntfy's limit is reached` | ntfy.sh allows 250 messages a day for each address. If the server shares its address with others, use an ntfy account and its token. |
+| `no such host`, `connection refused`, `timeout` or `deadline exceeded` | The server can't open connections to the service. Check with `curl -I https://discord.com`, and look for a firewall that limits outgoing connections. |
+| Test and real messages show as sent, but the phone stays silent | Check the app's notification settings on the phone, and that the channel or topic isn't muted. |
+
+The dashboard's **Sources** panel lists every service with its last message. A service that failed shows why.
 
 ## Dashboard
 

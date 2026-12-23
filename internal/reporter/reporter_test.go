@@ -2,6 +2,7 @@ package reporter
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -242,6 +244,73 @@ func TestOutage(t *testing.T) {
 	}
 }
 
+// With a full disk, a report could go out but not be marked as sent. It must
+// not go out over and over again.
+func TestFullDiskSendsNothing(t *testing.T) {
+	r, _, api, clk := setup(t, false)
+	path := filepath.Join(t.TempDir(), "full.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r.Store = st
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ddl := func(q string) {
+		t.Helper()
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ddl(`CREATE TRIGGER full BEFORE UPDATE ON reports BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+	for range 10 {
+		if err := r.ProcessDue(t.Context()); err == nil {
+			t.Fatal("no error from a database that can't be written")
+		}
+		clk.add(5 * time.Second)
+	}
+	if api.calls != 0 {
+		t.Errorf("sent %d times while the disk was full", api.calls)
+	}
+	ddl(`DROP TRIGGER full`)
+	process(t, r, clk, time.Minute)
+	if api.calls != 1 || len(api.reports) != 1 {
+		t.Errorf("sent %d times once there was space again, want 1", api.calls)
+	}
+
+	// The disk is full just when the answer arrives: at most once more, and
+	// not before AbuseIPDB takes another report.
+	clk.add(25 * time.Hour)
+	trigger(t, r, st, clk, "ssh", 18)
+	clk.add(3 * time.Minute)
+	ddl(`CREATE TRIGGER full BEFORE UPDATE OF status ON reports BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+	for range 60 {
+		_ = r.ProcessDue(t.Context())
+		clk.add(5 * time.Second)
+	}
+	if api.calls != 2 {
+		t.Errorf("sent %d times within 5 minutes, want once", api.calls-1)
+	}
+
+	// Lookups must not use up the day's quota either.
+	ddl(`CREATE TRIGGER full2 BEFORE INSERT ON ip_info BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+	api.checks = 0
+	for range 60 {
+		_ = r.EnrichOnce(t.Context())
+		clk.add(15 * time.Second)
+	}
+	if api.checks != 1 {
+		t.Errorf("%d lookups in 15 minutes, want 1", api.checks)
+	}
+}
+
 // One report that AbuseIPDB always answers with an error holds up nobody,
 // and expires in the end.
 func TestOneFailingReport(t *testing.T) {
@@ -321,6 +390,60 @@ func TestLookupsDuringOutage(t *testing.T) {
 	}
 	if api.checks != 10 {
 		t.Errorf("%d of 10 addresses looked up after the outage", api.checks)
+	}
+}
+
+// The alerts need to know whether AbuseIPDB answers and takes the key, and
+// also when nobody knows.
+func TestHowAbuseIPDBAnswers(t *testing.T) {
+	badKey := &abuseipdb.APIError{Status: http.StatusUnauthorized, Detail: "bad key"}
+	offline := errors.New("no route to host")
+	for _, dry := range []bool{false, true} { // dry run sends no reports, but looks addresses up
+		t.Run(fmt.Sprint("dry run ", dry), func(t *testing.T) {
+			r, st, api, clk := setup(t, dry)
+			n := 0
+			step := func(wait time.Duration, err error, want string) {
+				t.Helper()
+				clk.add(wait)
+				n++
+				api.err, api.checkErr = err, err
+				triggerIP(t, r, st, clk, fmt.Sprintf("45.135.232.%d", n), "ssh", 18)
+				clk.add(3 * time.Minute)
+				_ = r.ProcessDue(context.Background())
+				_ = r.EnrichOnce(context.Background())
+				s, got := r.Status(), ""
+				for name, at := range map[string]time.Time{"answered": s.AnsweredAt, "rejected": s.KeyRejectedSince, "unreachable": s.UnreachableSince} {
+					if !at.IsZero() {
+						got += name + " "
+					}
+				}
+				words := strings.Fields(got)
+				slices.Sort(words)
+				if got = strings.Join(words, " "); got != want {
+					t.Errorf("step %d: %q, want %q", n, got, want)
+				}
+			}
+			if s := r.Status(); !s.AnsweredAt.IsZero() || !s.KeyRejectedSince.IsZero() || !s.UnreachableSince.IsZero() {
+				t.Errorf("after the start: %+v", s)
+			}
+			step(0, nil, "answered")
+			step(0, badKey, "answered rejected")
+			since := r.Status().KeyRejectedSince
+			step(time.Hour, badKey, "answered rejected")
+			if s := r.Status(); !s.KeyRejectedSince.Equal(since) {
+				t.Errorf("rejected since %v, want %v", s.KeyRejectedSince, since)
+			}
+			step(time.Hour, offline, "rejected unreachable")
+			if s := r.Status(); s.UnreachableWhy != "no route to host" {
+				t.Errorf("why = %q", s.UnreachableWhy)
+			}
+			step(time.Hour, nil, "answered")
+			step(time.Hour, offline, "unreachable")
+			clk.add(80 * time.Minute) // no try for a while: nobody knows
+			if s := r.Status(); !s.AnsweredAt.IsZero() || !s.UnreachableSince.IsZero() {
+				t.Errorf("long after the last try: %+v", s)
+			}
+		})
 	}
 }
 

@@ -17,7 +17,7 @@
 <section class="card">
   <h2>Addresses <span class="sub">{{len .Entries}}</span></h2>
   <div class="table-wrap"><table class="data">
-    <thead><tr><th scope="col">Address</th><th scope="col">Why</th><th scope="col">Note</th><th scope="col">Added or last login</th><th scope="col">Until</th>{{if .CanAct}}<th scope="col"><span class="sr-only">Actions</span></th>{{end}}</tr></thead>
+    <thead><tr><th scope="col">Address</th><th scope="col">Why</th><th scope="col">Note</th><th scope="col">Added or last login</th><th scope="col">Until</th>{{if .CanAct}}<th scope="col"><span class="visually-hidden">Actions</span></th>{{end}}</tr></thead>
     <tbody>
     {{range .Entries}}
       <tr>

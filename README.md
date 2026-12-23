@@ -28,6 +28,7 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
   - it never goes over your daily limits or your AbuseIPDB account's quota;
   - it never includes raw logs, real account names or your own addresses;
   - it never reports private or ignored addresses.
+- **Writes to you** on Discord, Telegram or ntfy: about a possible break-in, about anything that stopped working, and once a day with a summary.
 - **A dashboard:** charts, source health, the queue, top countries and networks, and every report with its exact comment. Buttons ignore an address, or send or cancel a queued report. It's private by default.
 - **Light:** a single Go binary using about 20–40 MB of RAM. Runs with systemd or Docker.
 
@@ -65,7 +66,7 @@ fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2
 - the firewall (UFW, nftables, iptables, or none);
 - fail2ban;
 - installing, configuring and checking sneechbot;
-- opening the dashboard, and going live.
+- opening the dashboard, getting alerts on your phone, and going live.
 
 **Done this before?** Here's the short version. You need an [AbuseIPDB API key](https://www.abuseipdb.com/account/api), and the bot starts in dry-run mode, so nothing is sent until you turn it off.
 
@@ -132,6 +133,7 @@ When the reports in the dashboard look right, set `abuseipdb.dry_run: false` and
 | `sneechbot run` | Run the bot (the default; the service does this). |
 | `sudo sneechbot verify` | Check the config, and that the API key works (uses 1 lookup). |
 | `sudo sneechbot verify report` | Also check that the key may report, by sending a test report for AbuseIPDB's test address `127.0.0.2`. Nothing is published. It prints your account's daily limits. |
+| `sudo sneechbot verify notify` | Send a test message to Discord, Telegram or ntfy. It also shows your Telegram chat ID. |
 | `sudo sneechbot check <ip>` | Look an address up on AbuseIPDB (uses 1 lookup). |
 | `sneechbot healthcheck` | Exit 0 if the dashboard answers (used by Docker). |
 | `sneechbot version` | Print the version. |
@@ -168,11 +170,11 @@ It shows:
 | Guide | For |
 |---|---|
 | [Setup guide](docs/SETUP.md) | Installing on a fresh server, step by step, including the firewall and fail2ban. |
-| [Configuration](docs/configuration.md) | Every setting, by topic: reporting, sources, firewall, honeypot, dashboard. |
+| [Configuration](docs/configuration.md) | Every setting, by topic: reporting, sources, firewall, honeypot, dashboard, alerts. |
 | [How it works](docs/how-it-works.md) | Thresholds, what reports contain, privacy, AbuseIPDB limits, reliability. |
 | [Troubleshooting](docs/troubleshooting.md) | Problems and fixes. |
 | [Cloudflare Tunnel](docs/cloudflare-tunnel.md) | Opening the dashboard from anywhere, behind a Cloudflare Access login. |
-| [Roadmap](docs/roadmap.md) | Planned features: notifications, and feeds for other tools. |
+| [Roadmap](docs/roadmap.md) | Planned: feeds for other tools. |
 
 ## Updating
 
@@ -211,6 +213,7 @@ make build && ./bin/sneechbot -config config.example.yml verify
 | `internal/reporter` | Queue, report comments and API handling. |
 | `internal/abuseipdb` | The AbuseIPDB API client. |
 | `internal/store` | SQLite storage. |
+| `internal/notify` | Messages to Discord, Telegram and ntfy. |
 | `internal/web` | The dashboard: server-rendered HTML and SVG charts, with no JavaScript framework and a strict Content-Security-Policy. |
 
 To try changes without an API key, keep `dry_run: true`. For local experiments, `testing.allow_private_ips: true` also reports connections from localhost; it's refused unless `dry_run` is on.

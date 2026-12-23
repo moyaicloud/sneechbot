@@ -4,6 +4,8 @@
 # Secrets do not need to live here; the environment wins:
 #   ABUSEIPDB_API_KEY       your AbuseIPDB v2 key (https://www.abuseipdb.com/account/api)
 #   SNEECHBOT_WEB_PASSWORD   dashboard password (required if the dashboard is not on 127.0.0.1)
+#   SNEECHBOT_DISCORD_WEBHOOK, SNEECHBOT_TELEGRAM_TOKEN, SNEECHBOT_NTFY_URL ...
+#                            where alerts go (see .env.example)
 #
 # Every setting below shows its default. Delete what you do not change.
 
@@ -207,6 +209,18 @@ web:
   username: admin
   # password: ""           # prefer SNEECHBOT_WEB_PASSWORD
   refresh_seconds: 30      # dashboard auto-refresh; 0 = off
+
+# Alerts on Discord, Telegram or ntfy. They start once you put a chat service
+# into sneechbot.env (Docker: .env). `sneechbot verify notify` sends a test.
+notify:
+  break_in: true           # an address that behaved like an attacker logged in
+  problems: true           # something stopped working, and later that it works again
+  daily_summary: true
+  summary_time: "08:00"    # in the server's time zone
+  new_login: false         # any other address that logs in for the first time
+  server_name: ""          # added to the titles, to tell several servers apart
+  dashboard_url: ""        # adds a link to every message: the address you open the
+                           # dashboard at, e.g. https://sneechbot.example.com
 
 storage:
   path: /var/lib/sneechbot/sneechbot.db

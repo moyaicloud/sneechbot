@@ -28,6 +28,10 @@ const (
 	// this long before the activity that triggered it.
 	evidenceWindow = 24 * time.Hour
 	authPause      = time.Hour
+	// sameWindow is the wait before the same request is sent again, when it
+	// may have worked but that could not be recorded. AbuseIPDB takes one
+	// report about an address in 15 minutes.
+	sameWindow = 16 * time.Minute
 )
 
 // API is the part of the AbuseIPDB client the reporter uses.
@@ -53,27 +57,47 @@ type Reporter struct {
 	mu             sync.Mutex
 	pausedUntil    time.Time
 	pauseReason    string
-	outage         outage // of /report
+	reports        endpoint // how /report answers
 	checkPaused    time.Time
-	checkOutage    outage // of /check
+	checks         endpoint // how /check answers
 	checkFailUntil map[string]time.Time
 }
 
-// outage counts failed requests in a row, while AbuseIPDB does not answer or
-// answers with a server error.
-type outage struct {
-	since, last time.Time // the first and the latest failure
-	n           int
+// endpoint follows how AbuseIPDB answers one kind of request.
+type endpoint struct {
+	// Failures in a row: no answer, or a server error.
+	failures    int
+	since, last time.Time // the first and the latest of them
+	why         string    // the latest error
+
+	answered time.Time // the latest answer, zero during an outage
+	rejected time.Time // the API key has been rejected since
 }
 
-// failed records a failure and returns how long to wait before the next try.
-func (o *outage) failed(now time.Time) time.Duration {
-	if o.n == 0 {
-		o.since = now
+// note records how a request went. After a failure, it returns how long to
+// wait before the next try.
+func (r *Reporter) note(e *endpoint, err error) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.Now()
+	if abuseipdb.IsRetryable(err) {
+		if e.failures == 0 {
+			e.since = now
+		}
+		e.failures++
+		e.last, e.why, e.answered = now, err.Error(), time.Time{}
+		return backoff(e.failures)
 	}
-	o.n++
-	o.last = now
-	return backoff(o.n)
+	if e.failures > 0 {
+		r.Logger.Info("AbuseIPDB can be reached again", "after", now.Sub(e.since).Round(time.Second).String())
+	}
+	e.failures, e.answered = 0, now
+	if !abuseipdb.IsAuth(err) {
+		e.rejected = time.Time{}
+	} else if e.rejected.IsZero() {
+		e.rejected = now
+	}
+	return 0
 }
 
 // backoff is the wait after the nth failure in a row: 30 seconds, then twice
@@ -87,11 +111,16 @@ func backoff(n int) time.Duration {
 
 // Status describes the reporter for the dashboard.
 type Status struct {
-	DryRun           bool      `json:"dry_run"`
-	Enrich           bool      `json:"enrich"`
-	PausedUntil      time.Time `json:"paused_until,omitzero"`
-	PauseReason      string    `json:"pause_reason,omitempty"`
-	UnreachableSince time.Time `json:"unreachable_since,omitzero"` // no report got through since
+	DryRun      bool      `json:"dry_run"`
+	Enrich      bool      `json:"enrich"`
+	PausedUntil time.Time `json:"paused_until,omitzero"`
+	PauseReason string    `json:"pause_reason,omitempty"`
+	// How AbuseIPDB answers, to reports or in dry run to lookups. All empty
+	// means that nobody knows, for example right after the start.
+	AnsweredAt       time.Time `json:"answered_at,omitzero"` // the last answer, unless it can't be reached
+	KeyRejectedSince time.Time `json:"key_rejected_since,omitzero"`
+	UnreachableSince time.Time `json:"unreachable_since,omitzero"`
+	UnreachableWhy   string    `json:"unreachable_why,omitempty"`
 	ChecksPausedTill time.Time `json:"checks_paused_until,omitzero"`
 	MaxReportsPerDay int       `json:"max_reports_per_day"`
 	MaxChecksPerDay  int       `json:"max_checks_per_day"`
@@ -119,10 +148,15 @@ func (r *Reporter) Status() Status {
 	if now := r.Now(); r.pausedUntil.After(now) {
 		s.PausedUntil, s.PauseReason = r.pausedUntil, r.pauseReason
 	}
+	e := r.reports
+	if r.Cfg.DryRun {
+		e = r.checks
+	}
+	s.AnsweredAt, s.KeyRejectedSince = e.answered, e.rejected
 	// Tries are at most retryMax apart. Without a recent one, because the
 	// report was cancelled for example, nobody knows.
-	if o := r.outage; o.n > 0 && r.Now().Sub(o.last) < retryMax+10*time.Minute {
-		s.UnreachableSince = o.since
+	if e.failures > 0 && r.Now().Sub(e.last) < retryMax+10*time.Minute {
+		s.UnreachableSince, s.UnreachableWhy = e.since, e.why
 	}
 	if r.checkPaused.After(r.Now()) {
 		s.ChecksPausedTill = r.checkPaused
@@ -141,6 +175,12 @@ func (r *Reporter) pause(until time.Time, reason string) {
 		r.pausedUntil, r.pauseReason = until, reason
 		r.Logger.Warn("reporting paused", "until", until.Format(time.RFC3339), "reason", reason)
 	}
+}
+
+func (r *Reporter) pauseChecks(until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.checkPaused = until
 }
 
 func (r *Reporter) paused(now time.Time) bool {
@@ -365,12 +405,20 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		return true, err
 	}
 
+	// Write something first. With a full disk, the report would go out but
+	// could not be marked as sent, so it would go out again and again. The new
+	// time also counts if sneechbot is killed before the answer arrives.
+	if err := r.Store.Postpone(ctx, rep.ID, now.Add(sameWindow), rep.LastSeen); err != nil {
+		return true, err
+	}
+
 	// AbuseIPDB defines the timestamp as "the datetime of the attack or
 	// earliest observance of attack"; the comment gives the full span.
 	res, apiErr := r.API.Report(ctx, rep.IP, rep.Categories, comment, first)
-	if !abuseipdb.IsRetryable(apiErr) && ctx.Err() == nil {
-		r.reachable()
+	if ctx.Err() != nil && apiErr != nil {
+		return true, nil // stopping
 	}
+	wait := r.note(&r.reports, apiErr)
 	var ae *abuseipdb.APIError
 	switch {
 	case apiErr == nil:
@@ -379,9 +427,6 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		r.Logger.Info("reported", "ip", rep.IP, "why", why, "events", ev.Count(), "categories", abuseipdb.JoinCategories(rep.Categories),
 			"abuse_confidence_score", res.AbuseConfidenceScore)
 		return false, r.Store.FinishReport(ctx, rep.ID, fin)
-
-	case ctx.Err() != nil:
-		return true, nil
 
 	case abuseipdb.IsDuplicate(apiErr):
 		fin.Status, fin.Error = store.StatusSkipped, apiErr.Error()
@@ -408,9 +453,6 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		// AbuseIPDB is down, or this server is offline. The others would
 		// fail too, so everything waits. The report itself waits by its own
 		// count, so that one that always fails cannot hold up the rest.
-		r.mu.Lock()
-		wait := r.outage.failed(now)
-		r.mu.Unlock()
 		r.pause(now.Add(wait), "AbuseIPDB can't be reached: "+apiErr.Error())
 		retries := rep.Retries + 1
 		return true, r.Store.Reschedule(ctx, rep.ID, retries, now.Add(max(wait, backoff(retries))), apiErr.Error())
@@ -419,16 +461,6 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 		fin.Status, fin.Error = store.StatusFailed, apiErr.Error()
 		r.Logger.Error("report rejected", "ip", rep.IP, "err", apiErr)
 		return false, r.Store.FinishReport(ctx, rep.ID, fin)
-	}
-}
-
-// reachable ends an outage: AbuseIPDB answered.
-func (r *Reporter) reachable() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.outage.n > 0 {
-		r.Logger.Info("AbuseIPDB can be reached again", "after", r.Now().Sub(r.outage.since).Round(time.Second).String())
-		r.outage = outage{}
 	}
 }
 
@@ -507,9 +539,7 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 	}
 	if cq, ok := q[abuseipdb.EndpointCheck]; ok && cq.Limit > 0 && cq.ResetAt.After(now) {
 		if cq.Remaining <= 0 {
-			r.mu.Lock()
-			r.checkPaused = cq.ResetAt
-			r.mu.Unlock()
+			r.pauseChecks(cq.ResetAt)
 			return nil
 		}
 		budget = min(budget, cq.Remaining)
@@ -531,31 +561,26 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 		}
 		checked++
 		res, err := r.API.Check(ctx, ip, r.Cfg.CheckMaxAgeDays)
+		if ctx.Err() != nil && err != nil {
+			return nil // stopping
+		}
+		wait := r.note(&r.checks, err)
 		if err != nil {
 			var ae *abuseipdb.APIError
 			switch {
-			case ctx.Err() != nil:
-				return nil
 			case abuseipdb.IsRateLimited(err) && errors.As(err, &ae):
 				until := ae.ResetAt
 				if until.Before(now) {
 					until = now.Add(time.Hour)
 				}
-				r.mu.Lock()
-				r.checkPaused = until
-				r.mu.Unlock()
+				r.pauseChecks(until)
 				r.Logger.Warn("check quota used up, enrichment paused", "until", until)
 				return nil
 			case abuseipdb.IsAuth(err):
-				r.mu.Lock()
-				r.checkPaused = now.Add(authPause)
-				r.mu.Unlock()
+				r.pauseChecks(now.Add(authPause))
 				return err
 			case abuseipdb.IsRetryable(err): // the others would fail too
-				r.mu.Lock()
-				wait := r.checkOutage.failed(now)
-				r.checkPaused = now.Add(wait)
-				r.mu.Unlock()
+				r.pauseChecks(now.Add(wait))
 				r.Logger.Warn("check failed, will retry", "ip", ip, "in", wait.String(), "err", err)
 				return nil
 			default:
@@ -566,9 +591,6 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 				continue
 			}
 		}
-		r.mu.Lock()
-		r.checkOutage = outage{}
-		r.mu.Unlock()
 		if err := r.Store.SaveIPInfo(ctx, store.IPInfo{
 			IP:               ip,
 			Score:            res.AbuseConfidenceScore,
@@ -584,6 +606,7 @@ func (r *Reporter) EnrichOnce(ctx context.Context) error {
 			LastReportedAt:   res.LastReported(),
 			CheckedAt:        r.Now(),
 		}); err != nil {
+			r.pauseChecks(now.Add(sameWindow)) // or it would ask the same again and again
 			return err
 		}
 	}

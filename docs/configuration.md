@@ -21,6 +21,7 @@ sneechbot reads one YAML file:
   - [Honeypot](#honeypot)
 - [Dashboard](#dashboard)
   - [Dashboard actions](#dashboard-actions)
+- [Alerts](#alerts)
 - [Storage](#storage)
 - [Testing](#testing)
 
@@ -39,13 +40,16 @@ Secrets don't need to be in the config file. sneechbot reads these environment v
 | `SNEECHBOT_WEB_USERNAME` | Dashboard user name (default `admin`). |
 | `SNEECHBOT_WEB_PORT` | Dashboard port. Replaces only the port in `web.listen`. |
 | `SNEECHBOT_WEB_LISTEN` | Dashboard address and port, for example `127.0.0.1:9090`. |
+| `SNEECHBOT_DISCORD_WEBHOOK` | Where [alerts](#alerts) go on Discord: a webhook URL. |
+| `SNEECHBOT_TELEGRAM_TOKEN`, `SNEECHBOT_TELEGRAM_CHAT` | Alerts on Telegram: your bot's token, and the ID of the chat. |
+| `SNEECHBOT_NTFY_URL`, `SNEECHBOT_NTFY_TOKEN` | Alerts on ntfy: the address of the topic, and an access token if the topic needs one. |
 | `SNEECHBOT_DRY_RUN` | `true` forces a dry run, whatever the file says. |
 | `SNEECHBOT_CONFIG` | Path of the config file, if not the default. |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Docker only: the token for the optional Cloudflare Tunnel container. |
 
 Where to put them:
 - **systemd install:** in `/etc/sneechbot/sneechbot.env`, which only root can read. The service loads it. So do the commands you run by hand (`sudo sneechbot verify`, `sudo sneechbot check`), which read the `sneechbot.env` next to the config file.
-- **Docker:** in `.env` next to `docker-compose.yml`.
+- **Docker:** in `.env` next to `docker-compose.yml`. After changing it, run `docker compose up -d`: only then does the container get the new values.
 
 ---
 
@@ -118,7 +122,7 @@ Logins with an SSH key are trusted even then, because a key can't be guessed. Th
 
 ## Sources
 
-Each source has `enabled: true/false`. Its status (**Up** or **Down**, with a reason) shows in the dashboard's **Sources** panel.
+Each source has `enabled: true/false`. Its status (**OK** or **Down**, with a reason) shows in the dashboard's **Sources** panel.
 
 ### SSH
 
@@ -206,7 +210,7 @@ sources:
     path: /var/log/kern.log   # or: mode: journald
 ```
 
-**Decoy ports and the firewall:** the honeypot only sees connections the firewall lets through, so the decoy ports must be allowed. If the firewall logs a block on a decoy port, that port turns **Down** on the dashboard with the command to fix it. It turns **Up** again once a connection gets through.
+**Decoy ports and the firewall:** the honeypot only sees connections the firewall lets through, so the decoy ports must be allowed. If the firewall logs a block on a decoy port, that port turns **Down** on the dashboard with the command to fix it. It turns **OK** again once a connection gets through.
 
 **If outgoing traffic is denied** (`ufw default deny outgoing`), allow HTTPS out (`sudo ufw allow out 443/tcp`), or reports can't reach AbuseIPDB.
 
@@ -346,6 +350,33 @@ The buttons are protected:
 - **Logging:** every action is written to sneechbot's log.
 
 Addresses added here are single IPs. For networks, use `ignore` in the config.
+
+---
+
+## Alerts
+
+sneechbot can write to you on **Discord, Telegram or [ntfy](https://ntfy.sh/)**, so you don't have to open the dashboard to know that something needs you. [Step 11 of the setup guide](SETUP.md#11-get-alerts-on-your-phone) shows how to set each one up. You can use several at once.
+
+Alerts are off until you put a chat service into the [env file](#secrets-and-environment-variables). Then you get these messages, unless you change them under `notify:`:
+
+| Setting | Default | Message |
+|---|---|---|
+| `break_in` | `true` | **Possible break-in**, within seconds: an address logged in with a password after it behaved like an attacker. See [When a login looks like a break-in](#trusting-successful-logins). |
+| `problems` | `true` | **Problem**, and **Works again** once it's over: a log can't be read, a decoy port doesn't work, or the database can't be written, each for 5 minutes; AbuseIPDB can't be reached for an hour; or AbuseIPDB rejects your API key (at once). |
+| `daily_summary` | `true` | **Daily summary**: what doesn't work, reports sent and waiting, events by source, and logins from new addresses. |
+| `summary_time` | `"08:00"` | When the summary comes, in the server's time zone. |
+| `new_login` | `false` | **Login from a new address**, within seconds: any other address that logs in for the first time, over SSH or to your mail server. Useful if few people log in. |
+| `server_name` | none | Added to every title, to tell several servers apart. |
+| `dashboard_url` | none | The address you open the dashboard at, such as `https://sneechbot.example.com`. Every message then links to the right page. |
+
+Test it with `sudo sneechbot verify notify` (Docker: `docker compose exec sneechbot sneechbot verify notify`), which sends a message to every service you set up. Then restart sneechbot.
+
+**Good to know:**
+- **No summary one morning?** Then something is wrong: a program that isn't running can't write to you. The same goes for a server without internet.
+- **Messages don't get lost.** If a chat service is down, its messages wait and are tried again, for up to 7 days (a summary: 24 hours), also after a restart.
+- **They don't pile up either.** Break-ins that come close together share one message, and one problem gets at most one message an hour.
+- **What's in them:** never passwords, account names or your server's addresses. A login message names the address that logged in. If that was you, it's your own.
+- **A source you don't use** counts as a problem if it's on, for example fail2ban when it isn't installed. Turn it off under [Sources](#sources).
 
 ---
 

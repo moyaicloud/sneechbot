@@ -206,9 +206,13 @@ func (r *reader) save(force bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	r.lastSave = time.Now()
 	if err := r.Offsets.SetKV(ctx, r.key(), string(v)); err != nil {
-		r.Logger.Warn("save tail offset", "path", r.Path, "err", err)
+		if !r.saveFailed { // once: with a full disk, this goes on for a while
+			r.Logger.Warn("save tail offset", "path", r.Path, "err", err)
+		}
+		r.saveFailed = true
 		return
 	}
-	r.saved, r.lastSave = p, time.Now()
+	r.saved, r.saveFailed = p, false
 }

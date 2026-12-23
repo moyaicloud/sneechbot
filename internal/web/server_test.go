@@ -324,15 +324,35 @@ func TestNiceScale(t *testing.T) {
 	}
 }
 
-func TestFlagAndComma(t *testing.T) {
+func TestAlertServicesOnDashboard(t *testing.T) {
+	s, _ := newServer(t, "")
+	if _, body := get(t, s, "/"); !strings.Contains(body, "how to turn alerts on") {
+		t.Error("no hint while alerts are off")
+	}
+	s.d.Alerts = func() []event.Status {
+		return []event.Status{{Name: "Discord", OK: true, Events: 1234, LastEvent: now.Add(-3 * time.Hour)},
+			{Name: "ntfy", Message: `no route to <host> (2 waiting)`}}
+	}
+	_, body := get(t, s, "/")
+	for _, want := range []string{"<td>Discord</td>", "1,234", "3h 0m ago", "<td>ntfy</td>", "no route to &lt;host&gt; (2 waiting)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("%q is missing", want)
+		}
+	}
+	if strings.Contains(body, "how to turn alerts on") {
+		t.Error("the hint is still there")
+	}
+	if _, api := get(t, s, "/api/stats.json"); !strings.Contains(api, `"alerts":`) || !strings.Contains(api, `"name": "ntfy"`) {
+		t.Errorf("not in the API: %s", api)
+	}
+}
+
+func TestFlagAndTickLabel(t *testing.T) {
 	if flag("nl") != "🇳🇱" || flag("N1") != "" || flag("") != "" {
 		t.Fatal("flag")
 	}
 	if tickLabel(12500, 12500) != "12.5K" || tickLabel(2500, 2500) != "2,500" {
 		t.Fatal("tickLabel")
-	}
-	if comma(1234567) != "1,234,567" || comma(-1000) != "-1,000" || comma(12) != "12" {
-		t.Fatal("comma")
 	}
 }
 

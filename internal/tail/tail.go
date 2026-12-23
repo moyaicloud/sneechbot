@@ -98,8 +98,9 @@ type reader struct {
 	since time.Time // skip late lines from before this
 	upTo  time.Time // everything written until then was read
 
-	saved    position
-	lastSave time.Time
+	saved      position
+	lastSave   time.Time
+	saveFailed bool
 }
 
 // part is a file to read from offset on.

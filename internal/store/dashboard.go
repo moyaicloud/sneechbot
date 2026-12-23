@@ -46,8 +46,8 @@ func (s *Store) Overview(ctx context.Context, now time.Time) (*Overview, error) 
 		  COALESCE(SUM(status IN ('sent','dry_run')), 0),
 		  COUNT(DISTINCT CASE WHEN status IN ('sent','dry_run') THEN ip END),
 		  COALESCE(SUM(status = 'pending'), 0),
-		  COALESCE(SUM(status IN ('failed','expired') AND created_at >= ?), 0),
-		  COALESCE(SUM(status = 'skipped' AND created_at >= ?), 0)
+		  COALESCE(SUM(status IN ('failed','expired') AND due_at >= ?), 0),
+		  COALESCE(SUM(status = 'skipped' AND due_at >= ?), 0)
 		FROM reports`, today, d7, d1, d1).
 		Scan(&o.ReportsToday, &o.Reports7d, &o.ReportsTotal, &o.UniqueIPs, &o.Pending, &o.Failed24h, &o.Skipped24h)
 	if err != nil {

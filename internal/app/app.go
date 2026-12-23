@@ -18,6 +18,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/config"
 	"github.com/moyaicloud/sneechbot/internal/detect"
 	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/notify"
 	"github.com/moyaicloud/sneechbot/internal/reporter"
 	"github.com/moyaicloud/sneechbot/internal/sources"
 	"github.com/moyaicloud/sneechbot/internal/store"
@@ -43,6 +44,12 @@ type App struct {
 	tracked   atomic.Int64
 
 	allow allowCache // addresses never reported: trusted logins, manual ignores
+
+	notifier *notify.Notifier // nil without a chat service
+	alerts   *alerts          // likewise
+
+	dbDown bool // the pipeline can't write to the database
+	gaveUp bool // and stopped trying, because sneechbot stops
 }
 
 // New opens the database and builds every component.
@@ -113,6 +120,13 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		MinWebRequests: src.Webserver.ProbeThreshold,
 	}
 	a.Reporter.Init()
+	if services := notify.Services(&cfg.Notify); len(services) > 0 {
+		log := log.With("component", "alerts")
+		now := func() time.Time { return a.Now() }
+		a.notifier = notify.New(context.Background(), services, st, log, now)
+		a.alerts = &alerts{cfg: &cfg.Notify, store: st, health: a.Health, abuse: a.Reporter.Status,
+			send: a.notifier.Send, redact: reporter.NewRedactor(redact), log: log, now: now}
+	}
 	if err := a.loadAllowlist(context.Background()); err != nil {
 		st.Close()
 		return nil, err
@@ -158,6 +172,9 @@ func OwnAddrs() []string {
 // Close releases the database.
 func (a *App) Close() error { return a.Store.Close() }
 
+// starting is the state of a source that has not opened its log yet.
+const starting = "starting"
+
 // Run starts everything and blocks until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -190,19 +207,19 @@ func (a *App) Run(ctx context.Context) error {
 		a.Log.Error("restore detector state", "err", err)
 	}
 	if src.SSH.Enabled {
-		a.Health.Set(event.SourceSSH, false, "starting")
+		a.Health.Set(event.SourceSSH, false, starting)
 		s := &sources.SSH{Cfg: &src.SSH, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "ssh"), Now: now}
 		source("ssh", s.Run)
 	}
 	if src.Fail2ban.Enabled {
-		a.Health.Set(event.SourceFail2ban, false, "starting")
+		a.Health.Set(event.SourceFail2ban, false, starting)
 		f := &sources.Fail2ban{Cfg: &src.Fail2ban, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "fail2ban"), Now: now}
 		source("fail2ban", f.Run)
 	}
 	if src.UFW.Enabled {
-		a.Health.Set(event.SourceUFW, false, "starting")
+		a.Health.Set(event.SourceUFW, false, starting)
 		u := &sources.UFW{Cfg: &src.UFW, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "ufw"), Now: now}
 		if src.Honeypot.Enabled {
@@ -214,13 +231,13 @@ func (a *App) Run(ctx context.Context) error {
 		source("ufw", u.Run)
 	}
 	if src.Mail.Enabled {
-		a.Health.Set(event.SourceMail, false, "starting")
+		a.Health.Set(event.SourceMail, false, starting)
 		m := &sources.Mail{Cfg: &src.Mail, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "mail"), Now: now}
 		source("mail", m.Run)
 	}
 	if src.Webserver.Enabled {
-		a.Health.Set(event.SourceWeb, false, "starting")
+		a.Health.Set(event.SourceWeb, false, starting)
 		w := &sources.Web{Cfg: &src.Webserver, Out: a.Events, Health: a.Health, Offsets: a.Store,
 			Logger: a.Log.With("source", "web"), Now: now}
 		source("web", w.Run)
@@ -232,10 +249,16 @@ func (a *App) Run(ctx context.Context) error {
 		source("honeypot", h.Run)
 	}
 
-	wg.Go(func() { a.pipeline(context.WithoutCancel(ctx), srcsDone) })
+	wg.Go(func() { a.pipeline(ctx, srcsDone) })
 	start("reporter", func(ctx context.Context) error { a.Reporter.Run(ctx); return nil })
 	start("enrichment", func(ctx context.Context) error { a.Reporter.RunEnrichment(ctx); return nil })
 	start("maintenance", a.maintenance)
+	var alertStatus func() []event.Status
+	if a.alerts != nil {
+		start("alerts", a.alerts.run)
+		start("notifier", func(ctx context.Context) error { a.notifier.Run(ctx); return nil })
+		alertStatus = a.notifier.Status
+	}
 
 	var webErr error
 	if a.Cfg.Web.Enabled {
@@ -246,6 +269,7 @@ func (a *App) Run(ctx context.Context) error {
 			Reporter:  a.Reporter.Status,
 			Pipeline:  a.PipelineStats,
 			SendTime:  a.Reporter.SendTime,
+			Alerts:    alertStatus,
 			Actions:   a,
 			Version:   a.Version,
 			StartedAt: a.Started,
@@ -416,7 +440,8 @@ func (a *App) PipelineStats() web.PipelineStats {
 // pipeline is the single goroutine that stores events and feeds the
 // detector. It takes whatever is queued (up to a batch) and stores it in one
 // transaction, which keeps up with large bursts such as a catch-up after a
-// restart. Once done is closed it finishes what is still queued.
+// restart. After ctx is cancelled it goes on until the sources are done, and
+// finishes what is still queued.
 func (a *App) pipeline(ctx context.Context, done <-chan struct{}) {
 	batch := make([]event.Event, 0, 256)
 	for {
@@ -449,6 +474,42 @@ func (a *App) Handle(ctx context.Context, ev event.Event) { a.HandleBatch(ctx, [
 // for weeks, and a report should be about something recent.
 const maxEventAge = 7 * 24 * time.Hour
 
+// database is the name of the database's state among the sources'. It only
+// exists after something went wrong.
+const database = "database"
+
+// write runs f, which writes to the database, and reports whether that worked.
+// If the database can't be used at the moment, for example because the disk is
+// full, it tries again until that works or ctx is cancelled. Meanwhile the
+// sources wait, and nothing in the logs gets lost.
+func (a *App) write(ctx context.Context, what string, f func(context.Context) error) bool {
+	for wait := time.Second; !a.gaveUp; wait = min(2*wait, 30*time.Second) {
+		err := f(context.WithoutCancel(ctx)) // what is queued is stored while sneechbot stops
+		if err == nil {
+			if a.dbDown {
+				a.dbDown = false
+				a.Health.Set(database, true, "works again")
+				a.Log.Info("the database works again")
+			}
+			return true
+		}
+		a.Log.Error(what, "err", err)
+		if !store.Unavailable(err) {
+			return false
+		}
+		a.dbDown = true
+		a.Health.Set(database, false, err.Error())
+		select {
+		case <-ctx.Done():
+			// The logs are read again at the next start: the database holds
+			// the positions too, so those were not saved either.
+			a.gaveUp = true
+		case <-time.After(wait):
+		}
+	}
+	return false
+}
+
 // HandleBatch filters, stores and counts a batch of events.
 func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
 	oldest := a.Now().Add(-maxEventAge)
@@ -458,7 +519,7 @@ func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
 	// dropped too, not counted after the trust.
 	for i, ev := range evs {
 		if ev.Kind == event.KindLoginOK {
-			a.handleLogin(ctx, ev, evs[:i])
+			a.write(ctx, "handle login", func(ctx context.Context) error { return a.handleLogin(ctx, ev, evs[:i]) })
 		}
 	}
 	keep := evs[:0:0]
@@ -475,16 +536,14 @@ func (a *App) HandleBatch(ctx context.Context, evs []event.Event) {
 	if len(keep) == 0 {
 		return
 	}
-	a.processed.Add(uint64(len(keep)))
-	if err := a.Store.InsertEvents(ctx, keep); err != nil && ctx.Err() == nil {
-		a.Log.Error("store events", "count", len(keep), "err", err)
+	if !a.write(ctx, "store events", func(ctx context.Context) error { return a.Store.InsertEvents(ctx, keep) }) && a.gaveUp {
+		return
 	}
+	a.processed.Add(uint64(len(keep)))
 	for _, ev := range keep {
 		for _, ev := range append([]event.Event{ev}, daily(ev)...) {
 			if t := a.Detector.Observe(ev); t != nil {
-				if err := a.Reporter.Trigger(ctx, t); err != nil && ctx.Err() == nil {
-					a.Log.Error("queue report", "ip", t.IP, "err", err)
-				}
+				a.write(ctx, "queue report", func(ctx context.Context) error { return a.Reporter.Trigger(ctx, t) })
 			}
 		}
 	}
@@ -516,6 +575,9 @@ func (a *App) maintenance(ctx context.Context) error {
 			var n int64
 			n, err = a.Store.PruneSourceEvents(ctx, event.SourceUFW, now.AddDate(0, 0, -u.RetentionDays))
 			ev += n
+		}
+		if err == nil {
+			err = a.Store.PruneLogins(ctx, now.AddDate(0, 0, -a.Cfg.Storage.RetentionDays))
 		}
 		if err != nil {
 			a.Log.Error("prune", "err", err)

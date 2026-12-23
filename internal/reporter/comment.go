@@ -90,7 +90,7 @@ func NewEvidence(o CommentOptions) *Evidence {
 		o: o,
 		// Redact each piece before anything is cut to width: a truncated
 		// hostname would no longer match the redaction pattern.
-		red:       newRedactor(o.Redact),
+		red:       NewRedactor(o.Redact),
 		perHour:   map[int64]int{},
 		users:     map[string]int{},
 		hpPorts:   map[int]int{},
@@ -245,7 +245,7 @@ func (e *Evidence) Comment() string {
 		if len(e.mailProto.items) > 0 {
 			var by []string
 			for _, p := range e.mailProto.items {
-				by = append(by, fmt.Sprintf("%s %s", p, commas(e.mailProto.n[p])))
+				by = append(by, fmt.Sprintf("%s %s", p, Commas(e.mailProto.n[p])))
 			}
 			s += "; " + strings.Join(by, ", ")
 		}
@@ -326,7 +326,7 @@ func (e *Evidence) summary() string {
 	}
 	return fmt.Sprintf("Activity %s to %s UTC (%s): %s, active in %d of %d hours, peak %s in one hour.",
 		first.Format(short), end, duration(d), plural(e.total, "event"),
-		len(e.perHour), hours, commas(peak))
+		len(e.perHour), hours, Commas(peak))
 }
 
 func (e *Evidence) honeypot() string {
@@ -339,7 +339,7 @@ func (e *Evidence) honeypot() string {
 	for i, p := range ports {
 		labels[i] = e.o.PortLabel(p)
 		if n := e.hpPorts[p]; n > 1 {
-			labels[i] += " (x" + commas(n) + ")"
+			labels[i] += " (x" + Commas(n) + ")"
 		}
 	}
 	noun := "unused port"
@@ -380,12 +380,12 @@ func (e *Evidence) topUsers(n, width int) string {
 	for i, u := range shown {
 		out[i] = cut(u, width)
 		if c := e.users[u]; c > 1 {
-			out[i] += " (x" + commas(c) + ")"
+			out[i] += " (x" + Commas(c) + ")"
 		}
 	}
 	s := strings.Join(out, ", ")
 	if more := len(order) - len(shown) + e.otherUsers; more > 0 {
-		s += fmt.Sprintf(" (+%s more)", commas(more))
+		s += fmt.Sprintf(" (+%s more)", Commas(more))
 	}
 	return s
 }
@@ -399,7 +399,7 @@ func rate(n int, first, last time.Time) string {
 	case d < time.Hour:
 		return " in " + duration(d)
 	}
-	return fmt.Sprintf(" over %s (about %s an hour)", duration(d), commas(int(float64(n)/d.Hours()+0.5)))
+	return fmt.Sprintf(" over %s (about %s an hour)", duration(d), Commas(int(float64(n)/d.Hours()+0.5)))
 }
 
 func span(first, last *time.Time, t time.Time) {
@@ -425,28 +425,21 @@ func duration(d time.Duration) string {
 	return fmt.Sprintf("%dd %dh", int(d.Hours())/24, int(d.Hours())%24)
 }
 
-// commas writes n with thousands separators.
-func commas(n int) string {
+// Commas writes n with thousands separators.
+func Commas(n int) string {
 	s := strconv.Itoa(n)
-	if n < 0 || len(s) <= 3 {
-		return s
+	sign := ""
+	if n < 0 {
+		sign, s = "-", s[1:]
 	}
-	var b strings.Builder
-	pre := len(s) % 3
-	if pre > 0 {
-		b.WriteString(s[:pre])
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
 	}
-	for i := pre; i < len(s); i += 3 {
-		if b.Len() > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(s[i : i+3])
-	}
-	return b.String()
+	return sign + s
 }
 
-// newRedactor returns a function replacing every redact term (case-insensitive).
-func newRedactor(terms []string) func(string) string {
+// NewRedactor returns a function replacing every redact term (case-insensitive).
+func NewRedactor(terms []string) func(string) string {
 	var res []*regexp.Regexp
 	for _, t := range terms {
 		if t = strings.TrimSpace(t); len(t) >= 3 {
@@ -496,7 +489,7 @@ func plural(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
 	}
-	return commas(n) + " " + noun + "s"
+	return Commas(n) + " " + noun + "s"
 }
 
 // mailProtocol names a mail protocol for a report.
@@ -543,7 +536,7 @@ func (c *countedSet) join(max int) string {
 	for i, s := range shown {
 		out[i] = s
 		if c.n[s] > 1 {
-			out[i] += " (x" + commas(c.n[s]) + ")"
+			out[i] += " (x" + Commas(c.n[s]) + ")"
 		}
 	}
 	s := strings.Join(out, ", ")

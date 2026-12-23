@@ -23,8 +23,9 @@ It takes about 30–45 minutes.
 - [8. Configure sneechbot](#8-configure-sneechbot)
 - [9. Start it and check it](#9-start-it-and-check-it)
 - [10. Open the dashboard](#10-open-the-dashboard)
-- [11. Dry run first, then go live](#11-dry-run-first-then-go-live)
-- [12. Everyday tasks](#12-everyday-tasks)
+- [11. Get alerts on your phone](#11-get-alerts-on-your-phone)
+- [12. Dry run first, then go live](#12-dry-run-first-then-go-live)
+- [13. Everyday tasks](#13-everyday-tasks)
 - [Appendix A: Docker instead of systemd](#appendix-a-docker-instead-of-systemd)
 - [Appendix B: Other Linux distributions](#appendix-b-other-linux-distributions)
 
@@ -449,7 +450,7 @@ sudo nano /etc/sneechbot/config.yml
 
 Go through these, using your notes:
 
-**a) Keep `dry_run: true` for now.** In a dry run, sneechbot detects and records everything but sends nothing; you'll switch it off in step 11.
+**a) Keep `dry_run: true` for now.** In a dry run, sneechbot detects and records everything but sends nothing; you'll switch it off in step 12.
 
 **b) Never report yourself.** sneechbot already trusts every address that logs in successfully over SSH (or to your mail server), so mistyping your own password a few times never gets you reported. Still, under `ignore`, add your home IP, office or VPN ranges, and any monitoring service that connects to your server:
 
@@ -566,7 +567,7 @@ ssh -L 8080:127.0.0.1:8080 <user>@<your-server-ip>
 
 Keep that window open, then open **http://127.0.0.1:8080** in your browser.
 
-**Check the Sources panel** on the overview page. Every source should be **Up**:
+**Check the Sources panel** on the overview page. Every source should be **OK**:
 - `ssh`, `fail2ban`, `ufw`;
 - `web` and `mail`, if you turned them on;
 - the honeypot, plus each decoy port, such as `honeypot:2222` and `honeypot:8088`.
@@ -590,7 +591,117 @@ These buttons are turned off when the dashboard is reachable from the internet w
 
 ---
 
-## 11. Dry run first, then go live
+## 11. Get alerts on your phone
+
+This step is optional, but worth it: sneechbot then writes to you when an attacker may have got in, when something stops working, and once a day with a short summary. Without it, you only find out when you open the dashboard.
+
+Pick **one** of these. ntfy is the quickest if you use neither Discord nor Telegram.
+
+<details>
+<summary><b>Discord</b></summary>
+
+1. On your computer, open Discord and choose a channel that only you can read. (A server of your own is free: the **+** on the left.)
+2. Point at the channel, click its **gear** (*Edit Channel*), then **Integrations** → **Webhooks** → **New Webhook**.
+3. Click the new webhook, then **Copy Webhook URL**.
+4. On the server, open the env file:
+
+   ```bash
+   sudo nano /etc/sneechbot/sneechbot.env
+   ```
+
+   Add this line at the end, with the address you copied. Then save and quit:
+
+   ```
+   SNEECHBOT_DISCORD_WEBHOOK=<the-copied-url>
+   ```
+
+</details>
+
+<details>
+<summary><b>Telegram</b></summary>
+
+1. In Telegram, search for **@BotFather** (with the blue check mark) and open a chat with it. Send `/newbot`, then answer its two questions: any name, and a username that ends in `bot`.
+2. BotFather answers with a **token** such as `123456789:AAF…`. On the server, open the env file:
+
+   ```bash
+   sudo nano /etc/sneechbot/sneechbot.env
+   ```
+
+   Add this line at the end, with your token. Then save and quit:
+
+   ```
+   SNEECHBOT_TELEGRAM_TOKEN=<your-token>
+   ```
+
+3. In Telegram, open your new bot (BotFather's message links to it) and press **Start**. A bot can't write to you before that.
+4. Find your chat ID. This lists everyone who wrote to your bot:
+
+   ```bash
+   sudo sneechbot verify notify
+   ```
+
+5. Open the env file again and add your chat ID as well:
+
+   ```
+   SNEECHBOT_TELEGRAM_CHAT=<your-chat-id>
+   ```
+
+To get the messages in a group, add the bot to it and write `/start@<your-bot>` there. Step 4 then lists the group too. Its ID starts with a minus sign, which belongs to it.
+
+</details>
+
+<details>
+<summary><b>ntfy</b> (an app for Android and iPhone, no account needed)</summary>
+
+1. Install the **ntfy** app from the [Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy) or the [App Store](https://apps.apple.com/us/app/ntfy/id1625396347).
+2. Messages go to a *topic*. **Anyone who knows its name can read your alerts,** so it has to be impossible to guess. This makes one up:
+
+   ```bash
+   echo "sneechbot-$(tr -dc a-z0-9 </dev/urandom | head -c 20)"
+   ```
+
+3. In the app, tap **+**, enter that name, and subscribe.
+4. On the server, open the env file:
+
+   ```bash
+   sudo nano /etc/sneechbot/sneechbot.env
+   ```
+
+   Add this line at the end, with the name of your topic. Then save and quit:
+
+   ```
+   SNEECHBOT_NTFY_URL=https://ntfy.sh/<your-topic>
+   ```
+
+If you run an ntfy server of your own, use its address instead of `https://ntfy.sh`. If the topic needs a login, create an access token and add it as `SNEECHBOT_NTFY_TOKEN=<your-token>`.
+
+</details>
+
+**Send yourself a test message:**
+
+```bash
+sudo sneechbot verify notify
+```
+
+If nothing arrives, it says why; [troubleshooting.md](troubleshooting.md#alerts-dont-arrive) has the fixes. Once it works, restart sneechbot so that it uses the new settings:
+
+```bash
+sudo systemctl restart sneechbot
+```
+
+The daily summary comes at 08:00 in your server's time zone, which is often UTC. `verify notify` shows the server's time. To choose another time, or other messages, change the `notify:` section of `/etc/sneechbot/config.yml` (if it has none, add one), and restart sneechbot. For example:
+
+```yaml
+notify:
+  summary_time: "19:30"
+  new_login: true        # also tell me when a new address logs in
+```
+
+[Configuration](configuration.md#alerts) lists all settings.
+
+---
+
+## 12. Dry run first, then go live
 
 **Leave it in dry run for a day or two,** and look at what it would report:
 - **The overview's queue** shows addresses waiting to be reported. A report waits until the address has been quiet for 6 hours, or at most 24 hours from its first activity.
@@ -615,7 +726,7 @@ The dashboard's "Dry run" label disappears, and reports start going to AbuseIPDB
 
 ---
 
-## 12. Everyday tasks
+## 13. Everyday tasks
 
 **See what it's doing:**
 

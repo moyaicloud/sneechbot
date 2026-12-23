@@ -22,6 +22,7 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/app"
 	"github.com/moyaicloud/sneechbot/internal/config"
 	"github.com/moyaicloud/sneechbot/internal/event"
+	"github.com/moyaicloud/sneechbot/internal/notify"
 	"github.com/moyaicloud/sneechbot/internal/reporter"
 	"github.com/moyaicloud/sneechbot/internal/store"
 )
@@ -39,6 +40,8 @@ Commands:
   verify report also send a test report for 127.0.0.2, AbuseIPDB's test
                 address: it answers with a simulated rate limit and
                 publishes nothing (uses 1 report)
+  verify notify send a test message to Discord, Telegram or ntfy, and show
+                your Telegram chat ID
   check IP      look an address up on AbuseIPDB (uses 1 lookup)
   healthcheck   exit 0 if the dashboard answers /healthz (for Docker)
   version       print the version
@@ -68,13 +71,15 @@ func main() {
 	case "run":
 		err = run(*cfgPath)
 	case "verify":
-		switch {
-		case fs.NArg() == 1:
+		switch strings.Join(fs.Args()[1:], " ") {
+		case "":
 			err = verify(*cfgPath, false)
-		case fs.NArg() == 2 && fs.Arg(1) == "report":
+		case "report":
 			err = verify(*cfgPath, true)
+		case "notify":
+			err = verifyNotify(os.Stdout, *cfgPath)
 		default:
-			err = errors.New("usage: sneechbot verify [report]")
+			err = errors.New("usage: sneechbot verify [report | notify]")
 		}
 	case "check":
 		if fs.NArg() != 2 {
@@ -167,6 +172,15 @@ func verify(cfgPath string, testReport bool) error {
 		fmt.Println("mode:   dry run (reports are recorded, not sent)")
 	} else {
 		fmt.Println("mode:   live")
+	}
+	var chats []string
+	for _, s := range notify.Services(&cfg.Notify) {
+		chats = append(chats, s.Name)
+	}
+	if len(chats) > 0 {
+		fmt.Println("alerts: go to " + strings.Join(chats, " and ") + " (test them with: sneechbot verify notify)")
+	} else {
+		fmt.Println("alerts: off (no Discord, Telegram or ntfy)")
 	}
 	if cfg.AbuseIPDB.APIKey == "" {
 		fmt.Println("api:    no key configured; skipping the API test")

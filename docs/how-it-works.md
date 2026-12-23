@@ -9,6 +9,7 @@ This page explains what sneechbot does with what it sees: from a log line to a r
 - [What a report contains](#what-a-report-contains)
 - [Privacy safeguards](#privacy-safeguards)
 - [AbuseIPDB limits and errors](#abuseipdb-limits-and-errors)
+- [Alerts](#alerts)
 - [Reliability](#reliability)
 
 ---
@@ -126,10 +127,20 @@ Lookups are checked the same way. Both daily counts reset at 00:00 UTC, like Abu
 
 `sneechbot verify report` tests the report path without publishing anything. It reports `127.0.0.2`, which AbuseIPDB provides for testing and which answers with the simulated 15-minute limit.
 
+## Alerts
+
+If you set up Discord, Telegram or ntfy, sneechbot checks every 10 seconds whether there's something to tell you. [Configuration](configuration.md#alerts) lists the messages.
+
+- **Small hiccups stay quiet.** A log or decoy port must fail for 5 minutes before you hear about it, and AbuseIPDB must be away for an hour, since reports wait and nothing is lost. A problem counts as solved after one good minute.
+- **A decoy port works again** only once a connection has arrived. That it's open says nothing about the firewall in front of it.
+- **Every service has its own queue,** kept in the database. A slow or broken chat service never delays detection, reports or the other services. Failed messages are tried again after 30 seconds, then less often, at least every 10 minutes. A message that arrives late says when it was written.
+- **Your secrets stay secret.** A webhook URL, a bot token and a topic name are like passwords, so they never appear in the log, on the dashboard or in an error message.
+
 ## Reliability
 
 - **While sneechbot is stopped,** your logs go on. It remembers how far it read every log file and the systemd journal, and catches up at the next start, up to 7 days back. If a log was rotated meanwhile, it finishes the old file first, for example `auth.log.1`. (Compressed files such as `auth.log.2.gz` aren't read.)
 - **Lines read late** count at the time written in the log. A few typos spread over two days don't look like one attack.
+- **A full disk,** or a database that can't be written for another reason: sneechbot stops reading logs and sending reports until it can store what it does, and then catches up. Without that, it would forget which reports it had sent, and send them again. The honeypot can't catch up: connections that arrive meanwhile are lost once 4,096 of them wait.
 - **Rotation and truncation** while it's running are handled like in `tail -F`.
 - **Restarts** don't reset counts: they're rebuilt from the database at startup. Addresses already reported stay in their cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot handles at most 64 connections at once, and records and closes the rest.

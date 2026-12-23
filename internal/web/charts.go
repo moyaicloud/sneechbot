@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/moyaicloud/sneechbot/internal/reporter"
 	"github.com/moyaicloud/sneechbot/internal/store"
 )
 
@@ -60,7 +61,7 @@ func tickLabel(v, top int) string {
 	if top >= 10000 {
 		return strconv.FormatFloat(float64(v)/1000, 'f', -1, 64) + "K"
 	}
-	return comma(v)
+	return reporter.Commas(v)
 }
 
 // columnPath draws a column from the baseline up with a rounded top only.
@@ -133,7 +134,7 @@ func DailyColumns(days []store.DayCount) template.HTML {
 		}
 		b.f(`</g>`)
 		if i == maxI {
-			b.f(`<text class="value" x="%.1f" y="%.1f" text-anchor="middle">%s</text>`, x+barW/2, yBase-h-6, comma(d.Count))
+			b.f(`<text class="value" x="%.1f" y="%.1f" text-anchor="middle">%s</text>`, x+barW/2, yBase-h-6, reporter.Commas(d.Count))
 		}
 		if i%5 == 0 || i == len(days)-1 {
 			b.f(`<text class="tick" x="%.1f" y="%.1f" text-anchor="middle">%s</text>`,

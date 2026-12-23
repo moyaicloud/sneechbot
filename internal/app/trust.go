@@ -74,47 +74,52 @@ const (
 	reportedWindow = 30 * 24 * time.Hour // so does a report this recent
 )
 
-// handleLogin handles a successful login. Usually it is the owner: the
-// address is trusted, so a few mistyped passwords never get you reported. If
-// it looks like a guessed password instead, the address earns no trust and
-// the dashboard warns of a possible break-in. earlier holds the events that
+// handleLogin handles a successful login. earlier holds the events that
 // arrived before the login in the same batch and are not stored yet.
-func (a *App) handleLogin(ctx context.Context, ev event.Event, earlier []event.Event) {
+func (a *App) handleLogin(ctx context.Context, ev event.Event, earlier []event.Event) error {
 	if a.Detector.IsIgnored(ev.IP) {
-		return
+		return nil
 	}
-	ip := ev.IP.Unmap()
-	if !a.allow.allowed(ip, ev.Time) {
+	ev.IP = ev.IP.Unmap()
+	if err := a.judgeLogin(ctx, ev, earlier); err != nil {
+		return err
+	}
+	// Last, so that the alerts already know whether it was a break-in.
+	return a.Store.RecordLogin(ctx, ev.IP.String(), ev.Source, ev.ByPassword, ev.Time)
+}
+
+// judgeLogin decides what a successful login means. Usually it is the owner:
+// the address is trusted, so a few mistyped passwords never get you reported.
+// If it looks like a guessed password instead, the address earns no trust and
+// the dashboard warns of a possible break-in.
+func (a *App) judgeLogin(ctx context.Context, ev event.Event, earlier []event.Event) error {
+	if !a.allow.allowed(ev.IP, ev.Time) {
 		why, err := a.suspectLogin(ctx, ev, earlier)
 		if err != nil {
-			a.Log.Error("check login", "ip", ip, "err", err)
-			return
+			return err
 		}
 		if why != "" {
-			created, err := a.Store.AddBreakIn(ctx, ip.String(), ev.Source, why, ev.Time)
-			if err != nil {
-				a.Log.Error("record possible break-in", "ip", ip, "err", err)
-			}
+			created, err := a.Store.AddBreakIn(ctx, ev.IP.String(), ev.Source, why, ev.Time)
 			if created {
 				a.Log.Warn("possible break-in: an address that looks like an attacker logged in; see the dashboard",
-					"ip", ip, "source", ev.Source, "why", why)
+					"ip", ev.IP, "source", ev.Source, "why", why)
 			}
-			return
+			return err
 		}
 	}
 	if !a.Cfg.Trust.SuccessfulLogins {
-		return
+		return nil
 	}
-	wasTrusted := a.allow.allowed(ip, ev.Time)
-	until, cancelled, err := a.trust(ctx, ip, ev.Source, ev.Time, "cancelled: the address logged in successfully ("+ev.Source+")")
+	wasTrusted := a.allow.allowed(ev.IP, ev.Time)
+	until, cancelled, err := a.trust(ctx, ev.IP, ev.Source, ev.Time, "cancelled: the address logged in successfully ("+ev.Source+")")
 	if err != nil {
-		a.Log.Error("trust address", "ip", ip, "err", err)
-		return
+		return err
 	}
 	if !wasTrusted || cancelled {
-		a.Log.Info("address logged in successfully: trusted, never reported", "ip", ip, "source", ev.Source,
+		a.Log.Info("address logged in successfully: trusted, never reported", "ip", ev.IP, "source", ev.Source,
 			"until", until.UTC().Format(time.RFC3339), "cancelled_report", cancelled)
 	}
+	return nil
 }
 
 // suspectLogin says why a login looks like an attacker's, or "" if it does

@@ -3,13 +3,13 @@ package web
 import (
 	"fmt"
 	"html/template"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 	"github.com/moyaicloud/sneechbot/internal/event"
 	"github.com/moyaicloud/sneechbot/internal/ports"
+	"github.com/moyaicloud/sneechbot/internal/reporter"
 	"github.com/moyaicloud/sneechbot/internal/sources"
 )
 
@@ -22,7 +22,7 @@ func (s *Server) funcs() template.FuncMap {
 		"portLabel":     s.portLabel,
 		"eventPort":     s.eventPort,
 		"allowReason":   allowReason,
-		"loginVia":      loginVia,
+		"loginVia":      event.LoginVia,
 		"ago":           func(t time.Time) string { return ago(t, s.d.Now()) },
 		"after":         func(t time.Time) bool { return t.After(s.d.Now()) },
 		"ts":            fmtTime,
@@ -77,36 +77,17 @@ func countryName(cc string) string {
 func commaAny(v any) string {
 	switch n := v.(type) {
 	case int:
-		return comma(n)
+		return reporter.Commas(n)
 	case int64:
-		return comma(int(n))
+		return reporter.Commas(int(n))
 	case uint64:
-		return comma(int(n))
+		return reporter.Commas(int(n))
 	case uint32:
-		return comma(int(n))
+		return reporter.Commas(int(n))
 	case int32:
-		return comma(int(n))
+		return reporter.Commas(int(n))
 	}
 	return fmt.Sprint(v)
-}
-
-func comma(n int) string {
-	s := strconv.Itoa(n)
-	neg := strings.HasPrefix(s, "-")
-	if neg {
-		s = s[1:]
-	}
-	var b strings.Builder
-	for i, c := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			b.WriteByte(',')
-		}
-		b.WriteRune(c)
-	}
-	if neg {
-		return "-" + b.String()
-	}
-	return b.String()
 }
 
 func fmtTime(t time.Time) string {
@@ -276,14 +257,6 @@ func allowReason(reason string) string {
 		return "mail login"
 	}
 	return reason
-}
-
-// loginVia says how an address logged in: "logged in over SSH".
-func loginVia(source string) string {
-	if source == event.SourceMail {
-		return "to your mail server"
-	}
-	return "over SSH"
 }
 
 // eventPort labels an event's port: the decoy's name for the honeypot, the

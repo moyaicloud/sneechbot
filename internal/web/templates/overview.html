@@ -1,3 +1,5 @@
+{{define "health"}}{{if .OK}}<span class="status status-good">OK</span>{{else}}<span class="status status-critical">Down</span>{{end}}{{with .Message}}<div class="muted small wrap">{{.}}</div>{{end}}{{end}}
+
 {{define "content"}}
 {{if .DryRun}}
 <div class="banner banner-info" role="status">
@@ -79,7 +81,7 @@
       {{range .Sources}}
         <tr>
           <td>{{.Name}}</td>
-          <td>{{if .OK}}<span class="status status-good">OK</span>{{else}}<span class="status status-critical">Down</span>{{end}}<div class="muted small wrap">{{.Message}}</div></td>
+          <td>{{template "health" .}}</td>
           <td class="num">{{comma .Events}}{{if .Dropped}}<div class="muted small">{{comma .Dropped}} dropped</div>{{end}}</td>
           <td title="{{ts .LastEvent}}">{{ago .LastEvent}}</td>
         </tr>
@@ -89,6 +91,22 @@
       </tbody>
     </table></div>
     <p class="muted small">Since start: {{comma .Pipeline.Processed}} events processed · {{comma .Pipeline.Ignored}} ignored (private or allow-listed addresses) · {{comma .Pipeline.Tracked}} counters in memory</p>
+    <h3>Alerts</h3>
+    {{if .Alerts}}
+    <div class="table-wrap"><table class="data compact">
+      <thead><tr><th scope="col">Sent to</th><th scope="col">Status</th><th scope="col" class="num">Messages since start</th><th scope="col">Last message</th></tr></thead>
+      <tbody>{{range .Alerts}}
+        <tr>
+          <td>{{.Name}}</td>
+          <td>{{template "health" .}}</td>
+          <td class="num">{{comma .Events}}</td>
+          <td title="{{ts .LastEvent}}">{{ago .LastEvent}}</td>
+        </tr>
+      {{end}}</tbody>
+    </table></div>
+    {{else}}
+    <p class="muted small">Off. sneechbot can write to you on Discord, Telegram or ntfy after a possible break-in, when something stops working, and once a day: <a href="https://github.com/moyaicloud/sneechbot/blob/main/docs/configuration.md#alerts" target="_blank" rel="noopener noreferrer">how to turn alerts on ↗</a></p>
+    {{end}}
   </section>
 </div>
 
@@ -139,7 +157,7 @@
 <section class="card">
   <h2>Queue <span class="sub">each report waits until its address has been quiet for {{.QuietText}} (or active for {{.MaxWaitText}}), then goes out with the full statistics</span></h2>
   <div class="table-wrap"><table class="data">
-    <thead><tr><th scope="col">IP</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Active since</th><th scope="col">Last activity</th><th scope="col">Sends</th><th scope="col">Last error</th>{{if .CanAct}}<th scope="col"><span class="sr-only">Actions</span></th>{{end}}</tr></thead>
+    <thead><tr><th scope="col">IP</th><th scope="col">Categories</th><th scope="col">Sources</th><th scope="col">Active since</th><th scope="col">Last activity</th><th scope="col">Sends</th><th scope="col">Last error</th>{{if .CanAct}}<th scope="col"><span class="visually-hidden">Actions</span></th>{{end}}</tr></thead>
     <tbody>
     {{range .Pending}}
       <tr>

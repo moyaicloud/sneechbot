@@ -19,6 +19,14 @@ const (
 	SourceMail     = "mail"
 )
 
+// LoginVia says how an address logged in: "logged in over SSH".
+func LoginVia(source string) string {
+	if source == SourceMail {
+		return "to your mail server"
+	}
+	return "over SSH"
+}
+
 // Event kinds.
 const (
 	KindAuthFail    = "auth_fail"     // failed login for an existing (or unknown) account

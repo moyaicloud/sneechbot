@@ -14,7 +14,8 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 	"github.com/moyaicloud/sneechbot/internal/event"
 
-	_ "modernc.org/sqlite" // pure-Go SQLite driver
+	"modernc.org/sqlite" // pure-Go SQLite driver
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Report statuses.
@@ -156,6 +157,19 @@ var migrations = []string{
 	// 5: when a report was cancelled, so that a restart does not count the
 	// events before it again.
 	`ALTER TABLE reports ADD COLUMN cancelled_at INTEGER NOT NULL DEFAULT 0;`,
+
+	// 6: every address that logged in, to notice new ones.
+	`CREATE TABLE logins (
+		id       INTEGER PRIMARY KEY,
+		ip       TEXT    NOT NULL UNIQUE,
+		source   TEXT    NOT NULL,
+		password INTEGER NOT NULL DEFAULT 1,
+		first_at INTEGER NOT NULL,
+		last_at  INTEGER NOT NULL
+	);
+	INSERT OR IGNORE INTO logins(ip, source, first_at, last_at)
+		SELECT ip, substr(reason, 7), created_at, updated_at FROM allowlist WHERE reason LIKE 'login:%'
+		UNION ALL SELECT ip, source, MIN(first_at), MAX(last_at) FROM break_ins GROUP BY ip;`,
 }
 
 // Store wraps the SQLite database.
@@ -189,6 +203,21 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// Unavailable reports whether err means that the database can't be used at the
+// moment, for example because the disk is full: the same call may work later.
+func Unavailable(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR,
+		sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_NOMEM, sqlite3.SQLITE_CORRUPT:
+		return true
+	}
+	return false
 }
 
 // Close closes the database.

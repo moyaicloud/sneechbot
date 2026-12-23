@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/netip"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,39 @@ func open(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// A full disk is a passing problem, a mistake in a query is not.
+func TestUnavailable(t *testing.T) {
+	s := open(t)
+	s.db.SetMaxOpenConns(1) // the limit below is per connection
+	ctx := t.Context()
+	insert := func() error {
+		return s.InsertEvents(ctx, slices.Repeat([]event.Event{{Time: now, IP: netip.MustParseAddr("198.51.100.1"),
+			Source: "ssh", Kind: event.KindAuthFail, Detail: strings.Repeat("x", 200)}}, 100))
+	}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA max_page_count = 1`); err != nil { // raised to the current size
+		t.Fatal(err)
+	}
+	var err error
+	for range 10 {
+		if err = insert(); err != nil {
+			break
+		}
+	}
+	if !Unavailable(err) {
+		t.Errorf("a full database: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA max_page_count = 100000`); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(); err != nil {
+		t.Errorf("with space again: %v", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO events(nonsense) VALUES(1)`)
+	if err == nil || Unavailable(err) || Unavailable(nil) || Unavailable(context.Canceled) {
+		t.Errorf("a mistake in a query: %v", err)
+	}
 }
 
 func TestReopenKeepsSchema(t *testing.T) {

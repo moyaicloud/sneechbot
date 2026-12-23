@@ -169,9 +169,9 @@ func TestCommentKeepsSuffixWhenCut(t *testing.T) {
 }
 
 func TestCommasAndDuration(t *testing.T) {
-	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567"} {
-		if got := commas(n); got != want {
-			t.Errorf("commas(%d) = %s", n, got)
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -1000: "-1,000"} {
+		if got := Commas(n); got != want {
+			t.Errorf("Commas(%d) = %s", n, got)
 		}
 	}
 	for d, want := range map[time.Duration]string{45 * time.Second: "45s", 252 * time.Second: "4m 12s",

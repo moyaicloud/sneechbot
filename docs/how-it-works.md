@@ -43,12 +43,14 @@ honeypot ports ──────┘     │      (threshold within     (waits f
 | SSH | Failed logins, non-existent users, abandoned logins | 5 in 10 min | 18 Brute-Force, 22 SSH |
 | SSH | Scanners: no SSH handshake | 3 in 10 min | 14 Port Scan, 22 SSH |
 | fail2ban | Every `Ban` | 1 | per jail, e.g. `sshd` → 18, 22 |
-| Firewall | Blocked new connection attempts | 10 **different** ports in 24 h | 14 Port Scan |
+| Firewall | Blocked new connection attempts | never reported, only shown | |
 | Web server | Exploit attempts; probes for sensitive paths your server refused | 1 exploit, or 3 **different** probed paths in 24 h | 21 Web App Attack; probes 19 Bad Web Bot + 21 |
 | Mail server | Failed Postfix/Dovecot logins | 5 in 10 min | 18 Brute-Force |
 | Honeypot | Connections to decoy ports | 2 different ports, 3 connections, a login attempt, or an exploit on the HTTP decoy, in 24 h | 14 plus the port's own (22 SSH, 23 IoT); 18 for a login; 21 for an exploit |
 
-A single connection to one decoy port, repeated hits on one firewall port, or an ordinary 404 on your website are recorded but never reported on their own. [configuration.md](configuration.md#sources) has the details for each source.
+A single connection to one decoy port, or an ordinary 404 on your website, is recorded but never reported on its own. [configuration.md](configuration.md#sources) has the details for each source.
+
+**Connections your firewall blocked never go into a report.** AbuseIPDB's [reporting policy](https://www.abuseipdb.com/reporting-policy) accepts only TCP connections that were completed, and no UDP. A blocked packet never became a connection, and its sender can be forged. sneechbot shows them on the dashboard, and catches port scanners with decoy ports, where connections do complete.
 
 **Addresses that log in successfully are never reported.** A successful SSH or mail login trusts the address for 30 days. Its queued report is cancelled and its counts are reset, so mistyping your own password never gets your own IP reported. The dashboard lists these logins, and an address you can't place there means someone else logged in. The dashboard can also ignore any address by hand.
 
@@ -64,7 +66,6 @@ The comment is built from every event in the episode, plus the day before it beg
 - **The span:** when the activity started and ended, the number of events, how many hours it was active in, and its busiest hour.
 - **SSH:** failed logins and their rate, and the number of non-existent usernames, with the most-tried ones and their counts.
 - **Scanners:** connections that never completed the SSH handshake, and how they failed.
-- **Firewall:** blocked attempts, the number of different ports and their range, protocols, and the most-tried ports with service names (`3389/rdp`).
 - **Web:** malicious requests, the sensitive paths probed, the kinds of exploit (for example "Log4Shell (x2), path traversal"), and one example request.
 - **Mail:** failed logins, their rate, and how many per protocol (SMTP, IMAP …).
 - **Honeypot:** the decoy ports hit, login attempts, exploit attempts on the HTTP decoy, and what the client sent.
@@ -118,7 +119,7 @@ Lookups are checked the same way. Both daily counts reset at 00:00 UTC, like Abu
 ## Reliability
 
 - **Log files** are followed like `tail -F`: they survive rotation and truncation. The position is remembered across restarts, so no line is skipped or read twice.
-- **Restarts** don't reset counts: the honeypot's and firewall's 24-hour counts are rebuilt from the database at startup. Addresses already reported stay in their cooldown.
+- **Restarts** don't reset counts: the honeypot's and web server's 24-hour counts are rebuilt from the database at startup. Addresses already reported stay in their cooldown.
 - **Bursts:** log sources slow down rather than drop events. The honeypot handles at most 64 connections at once, and records and closes the rest.
 - **Memory:** about 20–40 MB in normal use. The detector tracks up to 100,000 addresses at once. If that fills up, addresses seen only once, more than an hour ago, are forgotten first.
 - **Storage** is a single SQLite file. Events are kept 90 days (firewall events 14), and reports 365.

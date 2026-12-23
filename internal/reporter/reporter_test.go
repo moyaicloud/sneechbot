@@ -201,6 +201,33 @@ func TestRetryThenFail(t *testing.T) {
 	}
 }
 
+// An older version queued reports for blocked connections alone. They have
+// no evidence AbuseIPDB accepts, so they are cancelled, never sent.
+func TestReportWithoutEvidenceIsCancelled(t *testing.T) {
+	r, st, api, clk := setup(t, false)
+	ctx := context.Background()
+	ip := netip.MustParseAddr(attacker)
+	for i := 0; i < 12; i++ {
+		_ = st.InsertEvent(ctx, event.Event{Time: clk.now(), IP: ip, Source: event.SourceUFW, Kind: event.KindBlocked,
+			Port: 1000 + i, Detail: "TCP"})
+	}
+	if _, err := st.UpsertPending(ctx, attacker, []int{14}, event.SourceUFW, clk.now(), clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(3 * time.Minute)
+	if err := r.ProcessDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reps, _ := st.ReportsForIP(ctx, attacker)
+	if api.calls != 0 || len(reps) != 1 || reps[0].Status != store.StatusCancelled || reps[0].Error == "" {
+		t.Fatalf("calls = %d, report = %+v", api.calls, reps)
+	}
+	// It was never reported, so a real attack is reported as usual.
+	if last, _ := st.LastReported(ctx, attacker); !last.IsZero() {
+		t.Fatalf("counted as reported at %s", last)
+	}
+}
+
 func TestBudget(t *testing.T) {
 	r, st, api, clk := setup(t, false)
 	r.Cfg.MaxReportsPerDay = 1

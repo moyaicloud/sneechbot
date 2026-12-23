@@ -107,6 +107,19 @@ var migrations = []string{
 		expires_at INTEGER NOT NULL DEFAULT 0
 	);
 	ALTER TABLE reports ADD COLUMN send_now INTEGER NOT NULL DEFAULT 0;`,
+
+	// 3: connections the firewall blocked are no longer reported. Queued
+	// reports based on them alone are cancelled; mixed ones lose the
+	// firewall's part, including 14 (Port Scan) unless the honeypot also
+	// claims it.
+	`UPDATE reports SET status = 'cancelled',
+		error = 'Not sent: blocked connections alone are no longer reported, because AbuseIPDB accepts only completed connections.'
+	 WHERE status = 'pending' AND sources = 'ufw';
+	UPDATE reports SET
+		categories = CASE WHEN ',' || sources || ',' LIKE '%,honeypot,%' THEN categories
+			ELSE COALESCE(NULLIF(trim(replace(',' || categories || ',', ',14,', ','), ','), ''), categories) END,
+		sources = trim(replace(',' || sources || ',', ',ufw,', ','), ',')
+	 WHERE status = 'pending' AND ',' || sources || ',' LIKE '%,ufw,%';`,
 }
 
 // Store wraps the SQLite database.
@@ -259,17 +272,18 @@ func (s *Store) EventsForIP(ctx context.Context, ip string, since time.Time, lim
 	return scanEvents(rows)
 }
 
-// LastEventTime returns the time of the newest stored event from ip, or
-// the zero time if there is none.
+// LastEventTime returns the time of the newest stored event from ip that a
+// report can use, or the zero time if there is none. Connections the
+// firewall blocked don't count: they never go into a report, so they must
+// not keep one waiting either.
 func (s *Store) LastEventTime(ctx context.Context, ip string) (time.Time, error) {
-	var ts sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(ts) FROM events WHERE ip = ?`, ip).Scan(&ts); err != nil {
-		return time.Time{}, err
-	}
-	if !ts.Valid {
+	var ts int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT ts FROM events WHERE ip = ? AND source != 'ufw' ORDER BY ts DESC LIMIT 1`, ip).Scan(&ts)
+	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, nil
 	}
-	return fromUnix(ts.Int64), nil
+	return fromUnix(ts), err
 }
 
 // ForEachEventForIP calls fn for every event from ip at or after since,

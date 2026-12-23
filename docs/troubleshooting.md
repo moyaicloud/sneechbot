@@ -26,7 +26,7 @@ For Docker, use `docker compose logs --tail 50` instead.
 |---|---|
 | `abuseipdb: no API key` | Put `ABUSEIPDB_API_KEY=…` in `/etc/sneechbot/sneechbot.env` (Docker: `.env`), or set `dry_run: true`. |
 | `field … not found in type config…` | The config has a setting that doesn't exist, often a typo or wrong indentation. Compare with `config.example.yml`. |
-| Any other config error | It names the setting and the problem, for example `sources.ufw.min_ports must be at least 5`. Run `sudo sneechbot verify` after fixing it. |
+| Any other config error | It names the setting and the problem, for example `sources.mail.threshold must be at least 2`. Run `sudo sneechbot verify` after fixing it. |
 | `dashboard cannot listen on 127.0.0.1:8080: … address already in use` | Another program uses the port. Set `SNEECHBOT_WEB_PORT=9090` in the env file, or change `web.listen`. |
 | `web.listen … is reachable from the network; set SNEECHBOT_WEB_PASSWORD` | The dashboard listens on a public address without a password. Keep it on `127.0.0.1`, or set a password. |
 

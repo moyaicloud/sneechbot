@@ -81,14 +81,15 @@ func ParseUFWLine(line string, cfg *config.UFW) (event.Event, bool) {
 	default:
 		return event.Event{}, false
 	}
+	// No Rule: blocked packets are recorded for the dashboard and never
+	// lead to a report. AbuseIPDB accepts only completed TCP connections,
+	// and the sender of a packet that got no answer can be forged.
 	return event.Event{
-		IP:         src.Unmap(),
-		Source:     event.SourceUFW,
-		Kind:       event.KindBlocked,
-		Rule:       event.RuleUFW,
-		Port:       dpt,
-		Detail:     proto,
-		Categories: cfg.Categories,
+		IP:     src.Unmap(),
+		Source: event.SourceUFW,
+		Kind:   event.KindBlocked,
+		Port:   dpt,
+		Detail: proto,
 	}, true
 }
 

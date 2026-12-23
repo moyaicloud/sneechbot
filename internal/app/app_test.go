@@ -112,34 +112,32 @@ func TestReplayHoneypotSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestUFWScanSurvivesRestart(t *testing.T) {
+// AbuseIPDB accepts only completed TCP connections. A blocked packet never
+// became one (and its sender can be forged), so firewall events are kept for
+// the dashboard and nothing else: no number of blocked ports reports an
+// address, neither live nor after a restart.
+func TestFirewallNeverReports(t *testing.T) {
 	a := newTestApp(t)
 	ctx := context.Background()
 	now := time.Now()
-	blocked := func(ip string, ago time.Duration, port int) event.Event {
-		return event.Event{Time: now.Add(-ago), IP: netip.MustParseAddr(ip), Source: event.SourceUFW,
-			Kind: event.KindBlocked, Rule: event.RuleUFW, Port: port, Detail: "TCP"}
-	}
+	ip := netip.MustParseAddr("45.135.232.20")
 	var evs []event.Event
-	for i := 0; i < 9; i++ { // the scanner: 9 different ports before the restart
-		evs = append(evs, blocked("45.135.232.20", time.Duration(20-i)*time.Hour, 1000+i))
+	for i := 0; i < 40; i++ {
+		evs = append(evs, event.Event{Time: now.Add(-time.Duration(40-i) * time.Minute), IP: ip, Source: event.SourceUFW,
+			Kind: event.KindBlocked, Port: 1000 + i, Detail: "TCP", Categories: []int{14}})
 	}
-	for i := 0; i < 50; i++ { // a client retrying one port
-		evs = append(evs, blocked("45.135.232.21", time.Duration(i)*time.Minute, 8080))
+	a.HandleBatch(ctx, evs)
+	if got := pendingIPs(t, a); len(got) != 0 {
+		t.Fatalf("blocked connections queued a report: %v", got)
 	}
-	if err := a.Store.InsertEvents(ctx, evs); err != nil {
-		t.Fatal(err)
+	if stored, err := a.Store.EventsForIP(ctx, ip.String(), now.Add(-time.Hour), 100); err != nil || len(stored) != 40 {
+		t.Fatalf("stored %d firewall events, want 40 (%v)", len(stored), err)
 	}
 	if err := a.Replay(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := pendingIPs(t, a); len(got) != 0 {
-		t.Fatalf("pending after replay = %v", got)
-	}
-	a.HandleBatch(ctx, []event.Event{blocked("45.135.232.20", 0, 3389), blocked("45.135.232.21", 0, 8080)})
-	got := pendingIPs(t, a)
-	if len(got) != 1 || len(got["45.135.232.20"]) != 1 || got["45.135.232.20"][0] != 14 {
-		t.Fatalf("pending = %v, want only the scanner with category 14", got)
+		t.Fatalf("blocked connections queued a report after a restart: %v", got)
 	}
 }
 

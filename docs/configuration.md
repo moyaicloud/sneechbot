@@ -134,32 +134,36 @@ Under `sources: fail2ban:`. Reads bans from fail2ban's own log. Every `Ban` coun
 | `path` | `/var/log/fail2ban.log` | fail2ban's log file. That's its default on Debian and Ubuntu. |
 | `jails` | built-in map | AbuseIPDB categories per jail. Wildcards work and the longest match wins. Built in are `sshd` → 18,22; `sshd-ddos` → 4,22; `recidive` → 15,18; `nginx-http-auth` → 18,21; `nginx-botsearch` → 19,21; `nginx-*` and `apache-*` → 21; `postfix*` → 11,18; `dovecot` → 18; FTP jails → 5,18. Your entries are added to these. |
 | `default_categories` | `[15]` | Hacking, for any other jail. |
-| `ignore_jails` | `[]` | Jails whose bans are never reported. Wildcards work. |
+| `ignore_jails` | `[]` | More jails whose bans are never reported. Wildcards work. |
+
+**Some jails are left out by themselves,** because AbuseIPDB accepts only completed TCP connections:
+- jails that read a firewall's or port-scan detector's log: names containing `ufw`, `iptables`, `nftables`, `firewall` or `portscan`, and `psad`, `portsentry` and `scanlogd`;
+- jails for services that mostly use UDP, where the sender's address can be forged: `named`, `bind9`, `nsd`, `asterisk`, `freeswitch`, `kamailio`, `openvpn`, `wireguard` and `counter-strike`.
+
+If such a service only uses TCP on your server, add its jail to `jails`, and its bans count again. If you run one of these jails together with `recidive`, add `recidive` to `ignore_jails`: it also bans addresses that only those jails banned.
 
 Don't also turn on fail2ban's own `abuseipdb` action, or both would report the same addresses.
 
 ### Firewall: UFW, iptables, nftables
 
-Under `sources: ufw:`. Reads connection attempts the firewall **blocked** and reports **port scanners**: addresses that try many different closed ports.
+Under `sources: ufw:`. Reads connection attempts the firewall **blocked** and shows them on the dashboard. **They are never reported:** AbuseIPDB's [reporting policy](https://www.abuseipdb.com/reporting-policy) accepts only completed TCP connections, and a blocked one never completed. To catch port scanners, open the [honeypot](#honeypot)'s decoy ports.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `mode` | `file` | `file` reads `path`. `journald` reads kernel messages from the journal (`journalctl -k`), for servers without `rsyslog`. |
 | `path` | `/var/log/ufw.log` | UFW's log, written by `rsyslog`. Plain iptables/nftables messages are in `/var/log/kern.log`. |
-| `min_ports` | `10` | Report an address once it hit this many **different** blocked ports within `window`. At least 5. |
-| `window` | `24h` | How long blocked attempts count. |
-| `categories` | `[14]` | Port Scan. |
-| `include_udp` | `true` | Also count UDP probes. UDP replies (from source ports below 1024, and a few known high ones) never count. |
-| `ignore_ports` | `[]` | Blocked ports that never count, for example a service you closed but that old clients still try. |
+| `include_udp` | `true` | Also record UDP probes. UDP replies (from source ports below 1024, and a few known high ones) are left out. |
+| `ignore_ports` | `[]` | Blocked ports that aren't recorded, for example a service you closed but that old clients still try. |
 | `retention_days` | `14` | Firewall events are kept for less time than others: a busy firewall logs a lot. |
 | `log_prefixes` | `["[UFW BLOCK]"]` | Kernel log prefixes of blocked packets. Add your own iptables `LOG --log-prefix` or nftables `log prefix` to read a plain iptables/nftables firewall. |
 
-What counts:
+`min_ports`, `window` and `categories` from older versions do nothing any more. You can delete them; `sneechbot verify` tells you if your config still has them.
+
+What is recorded:
 - **Only new inbound connection attempts:** TCP `SYN` without `ACK`, and UDP probes. Packets of connections the firewall has forgotten (`ACK`, `RST`, `FIN`) aren't attacks and are ignored. So are forwarded and outgoing packets, broadcast and multicast.
 - **Retransmits:** a scanner resending to the same port within a minute counts once.
-- **Repeats on one port never report an address on their own.** An app retrying, an old client or a monitoring check does that. Those attempts are recorded and shown on the dashboard.
 
-**The counts are a sample.** UFW rate-limits its own log: at its default level it writes only a few lines a minute, in short bursts. Reports therefore say "at least N blocked connection attempts". Persistent scanners still pass 10 ports within the day.
+**The counts are a sample.** UFW rate-limits its own log: at its default level it writes only a few lines a minute, in short bursts.
 
 **UFW:** logging must be on (`sudo ufw logging low`, the default once enabled).
 
@@ -230,6 +234,28 @@ What counts:
 
 Under `sources: honeypot:`. sneechbot listens on decoy ports that no real service uses. Nobody legitimate connects to them, so connections there are scans.
 
+| Default decoy | Looks like |
+|---|---|
+| `23`, `2323` | telnet, with a fake login |
+| `1433` | Microsoft SQL Server |
+| `2222` | SSH |
+| `3389` | Windows remote desktop (RDP) |
+| `5555` | Android debugging (ADB) |
+| `8088` | a web server |
+
+Three things to know about them:
+- **Open them in your firewall,** or attackers never reach them: `sudo ufw allow 23,1433,2222,2323,3389,5555,8088/tcp`.
+- **Delete a decoy whose port you need.** If a decoy starts before the real program, the program can't use its port.
+- **Your hosting company may send you a warning about port 23.** [Shadowserver](https://shadowserver.org/hp-rewrite/0feb5406cedd9a8459768229924af060) looks for open telnet ports on the whole internet every day and tells network owners. It's only the decoy: nobody can log in there. Delete the entry for port 23 if you don't want that.
+
+**Your `config.yml` is from an older version?** Its `ports:` list replaces the default one, so add the new decoys there yourself:
+
+```yaml
+      - {port: 23, name: telnet, banner: "\r\nlogin: ", prompts: ["Password: "], categories: [14, 23]}
+      - {port: 1433, name: mssql, categories: [14]}
+      - {port: 3389, name: rdp, categories: [14]}
+```
+
 **Ports.** Each entry under `ports:` has:
 - `port`;
 - `name`, which appears in reports as in `2323/telnet`;
@@ -238,7 +264,7 @@ Under `sources: honeypot:`. sneechbot listens on decoy ports that no real servic
 - optionally `prompts`, which make it a fake login: the decoy answers each line typed with the next prompt;
 - optionally `protocol: http`, which makes it a fake **web server**. It answers every request with a plain nginx-style 404, and records the request line and User-Agent. An exploit attempt there (see [Web server](#web-server-nginx-apache) for what counts) counts on its own, and adds 21 Web App Attack. The default config has an HTTP decoy on port **8088**.
 
-Pick ports no real service uses. Ports below 1024 (such as 23) work too, because the systemd unit and the Docker image allow them.
+Ports below 1024 (such as 23) work too, because the systemd unit and the Docker image allow them.
 
 **When an address is reported.** A single connection to one port is recorded but **never reported on its own**: research scanners, retries and stray clients do exactly that. Within `window`, any one of these is enough:
 

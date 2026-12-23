@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -275,16 +276,19 @@ func (r *Reporter) send(ctx context.Context, rep store.Report) (stop bool, err e
 	if err := r.Store.ForEachEventForIP(ctx, rep.IP, since, ev.Add); err != nil {
 		return false, err
 	}
-	comment := ev.Comment()
-	first, last := rep.FirstSeen, rep.LastSeen
-	if ev.Count() > 0 {
-		first, last = ev.First(), ev.Last()
+	if ev.Count() == 0 {
+		// A report must describe an attack. Older versions also queued
+		// addresses for blocked connections alone, which are no evidence.
+		r.Logger.Info("nothing to report", "ip", rep.IP, "sources", strings.Join(rep.Sources, ","))
+		return false, r.Store.FinishReport(ctx, rep.ID, store.Finish{Status: store.StatusCancelled,
+			Error: "Not sent: no stored event is evidence AbuseIPDB accepts (blocked connections are not)."})
 	}
+	comment, first := ev.Comment(), ev.First()
 	fin := store.Finish{
 		Comment:    comment,
 		Categories: rep.Categories,
 		FirstSeen:  first,
-		LastSeen:   last,
+		LastSeen:   ev.Last(),
 		EventCount: ev.Count(),
 	}
 	why := "quiet for " + r.Cfg.QuietPeriod.D().String()

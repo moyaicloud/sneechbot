@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -538,6 +539,9 @@ type ipPage struct {
 	// Rules explains, for each source this address was seen on, what it
 	// takes to be reported. Shown when it has not been reported.
 	Rules []string
+	// Blocked: the firewall blocked connections from this address. They are
+	// listed but never reported.
+	Blocked bool
 }
 
 // reportRules describes the reporting thresholds of the enabled sources
@@ -562,10 +566,6 @@ func reportRules(c *config.Config, evs []store.EventRow) []string {
 	if wb := src.Webserver; seen[event.SourceWeb] && wb.Enabled {
 		out = append(out, fmt.Sprintf("Web server: one exploit attempt, or %d different sensitive paths probed and refused by your server, within %s.",
 			wb.ProbeThreshold, windowText(wb.Window.D())))
-	}
-	if u := src.UFW; seen[event.SourceUFW] && u.Enabled {
-		out = append(out, fmt.Sprintf("Firewall (UFW): %d different blocked ports within %s. "+
-			"Repeated attempts on the same port are never reported on their own.", u.MinPorts, windowText(u.Window.D())))
 	}
 	if h := src.Honeypot; seen[event.SourceHoneypot] && h.Enabled {
 		var any []string
@@ -615,6 +615,7 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 	if len(p.Reports) == 0 && p.Allowed == nil {
 		p.Rules = reportRules(s.d.Cfg, p.Events)
 	}
+	p.Blocked = slices.ContainsFunc(p.Events, func(e store.EventRow) bool { return e.Source == event.SourceUFW })
 	for _, rep := range p.Reports {
 		if rep.Status != store.StatusPending {
 			continue

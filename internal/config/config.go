@@ -132,23 +132,25 @@ type Webserver struct {
 }
 
 // UFW configures the firewall source: new connection attempts that UFW
-// blocked, read from its log. An address is reported as a port scanner once
-// it hits MinPorts different blocked ports within Window; repeated hits on
-// the same port never count on their own.
+// blocked, read from its log. They are recorded for the dashboard and never
+// lead to a report, because AbuseIPDB accepts only completed connections.
 type UFW struct {
-	Enabled    bool     `yaml:"enabled"`
-	Mode       string   `yaml:"mode"` // file | journald
-	Path       string   `yaml:"path"`
-	Journalctl string   `yaml:"journalctl"`
-	FromStart  bool     `yaml:"from_start"`
+	Enabled    bool   `yaml:"enabled"`
+	Mode       string `yaml:"mode"` // file | journald
+	Path       string `yaml:"path"`
+	Journalctl string `yaml:"journalctl"`
+	FromStart  bool   `yaml:"from_start"`
+	// MinPorts, Window and Categories decided when blocked connections were
+	// reported. They do nothing now and only still exist so that older
+	// config files load; Notes mentions them.
 	MinPorts   int      `yaml:"min_ports"`
 	Window     Duration `yaml:"window"`
 	Categories []int    `yaml:"categories"`
-	// IncludeUDP also counts UDP probes (not replies, which come from
+	// IncludeUDP also records UDP probes (not replies, which come from
 	// low or well-known source ports).
 	IncludeUDP bool `yaml:"include_udp"`
-	// IgnorePorts lists destination ports whose blocks never count, e.g. a
-	// service you closed that old clients still try.
+	// IgnorePorts lists destination ports whose blocks are not recorded,
+	// e.g. a service you closed that old clients still try.
 	IgnorePorts []int `yaml:"ignore_ports"`
 	// RetentionDays keeps firewall events shorter than other events: a
 	// busy firewall logs far more.
@@ -181,7 +183,9 @@ type Fail2ban struct {
 	FromStart         bool             `yaml:"from_start"`
 	Jails             map[string][]int `yaml:"jails"`
 	DefaultCategories []int            `yaml:"default_categories"`
-	IgnoreJails       []string         `yaml:"ignore_jails"`
+	// IgnoreJails are jails whose bans never count, on top of the built-in
+	// list for firewall-log and UDP jails (see sources.JailReportable).
+	IgnoreJails []string `yaml:"ignore_jails"`
 }
 
 // Honeypot configures the decoy TCP listeners.
@@ -294,9 +298,6 @@ func Default() *Config {
 				Mode:          "file",
 				Path:          "/var/log/ufw.log",
 				Journalctl:    "journalctl",
-				MinPorts:      10,
-				Window:        Duration(24 * time.Hour),
-				Categories:    []int{14}, // Port Scan
 				IncludeUDP:    true,
 				RetentionDays: 14,
 				LogPrefixes:   []string{"[UFW BLOCK]"},
@@ -321,8 +322,11 @@ func Default() *Config {
 			Honeypot: Honeypot{
 				Enabled: true,
 				Ports: []HoneypotPort{
+					{Port: 23, Name: "telnet", Banner: "\r\nlogin: ", Prompts: []string{"Password: "}, Categories: []int{14, 23}},
+					{Port: 1433, Name: "mssql", Categories: []int{14}},
 					{Port: 2222, Name: "ssh", Banner: "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n", Categories: []int{14, 22}},
 					{Port: 2323, Name: "telnet", Banner: "\r\nlogin: ", Prompts: []string{"Password: "}, Categories: []int{14, 23}},
+					{Port: 3389, Name: "rdp", Categories: []int{14}},
 					{Port: 5555, Name: "adb", Categories: []int{14, 23}},
 					{Port: 8088, Name: "http", Protocol: "http", Categories: []int{14}},
 				},
@@ -526,14 +530,8 @@ func (c *Config) Validate() error {
 		default:
 			add("sources.ufw.mode must be file or journald")
 		}
-		if u.MinPorts < 5 {
-			add("sources.ufw.min_ports must be at least 5: a client retrying a few closed ports is not a port scan")
-		}
-		if u.Window.D() < time.Minute || u.Window.D() > 7*24*time.Hour {
-			add("sources.ufw.window must be between 1m and 168h (7 days)")
-		}
-		if u.RetentionDays < 1 || time.Duration(u.RetentionDays)*24*time.Hour <= u.Window.D() {
-			add("sources.ufw.retention_days must be at least 1 and longer than sources.ufw.window")
+		if u.RetentionDays < 1 {
+			add("sources.ufw.retention_days must be at least 1")
 		}
 		if len(u.LogPrefixes) == 0 {
 			add("sources.ufw.log_prefixes is empty")
@@ -548,7 +546,6 @@ func (c *Config) Validate() error {
 				add("sources.ufw.ignore_ports: port %d out of range", p)
 			}
 		}
-		checkCats(add, "sources.ufw.categories", u.Categories)
 	}
 
 	if ml := &c.Sources.Mail; ml.Enabled {
@@ -675,6 +672,18 @@ func (c *Config) Validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// Notes lists settings that no longer do anything, in words for the owner. An
+// old config file keeps loading; `verify` and the startup log say what is
+// left over in it.
+func (c *Config) Notes() []string {
+	var out []string
+	if u := c.Sources.UFW; u.MinPorts != 0 || u.Window != 0 || len(u.Categories) > 0 {
+		out = append(out, "sources.ufw: min_ports, window and categories do nothing any more and can be deleted. "+
+			"Blocked connections are shown on the dashboard but never reported, because AbuseIPDB accepts only completed connections.")
+	}
+	return out
 }
 
 func checkCats(add func(string, ...any), field string, cats []int) {

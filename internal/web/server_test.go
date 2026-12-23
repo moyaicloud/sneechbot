@@ -195,11 +195,14 @@ func TestFirewallOnDashboard(t *testing.T) {
 		}
 	}
 	_, body = get(t, s, "/ip/45.135.232.60")
-	for _, want := range []string{"blocked by firewall", "3389/rdp",
-		"Firewall (UFW): 10 different blocked ports within 24 hours. Repeated attempts on the same port are never reported on their own."} {
+	for _, want := range []string{"blocked by firewall", "3389/rdp", "This bot has not reported the address.",
+		"blocked are listed here but never reported"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("ip page missing %q", want)
 		}
+	}
+	if strings.Contains(body, "one of these thresholds") {
+		t.Error("ip page names a threshold for blocked connections; there is none")
 	}
 }
 

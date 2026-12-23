@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,9 +68,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) (*App, error) {
 		event.RuleSSHScan:  {Threshold: src.SSH.ScanThreshold, Window: src.SSH.Window.D()},
 		event.RuleFail2ban: {Threshold: 1, Window: time.Hour},
 		event.RuleHoneypot: HoneypotRule(&src.Honeypot),
-		// Firewall: distinct blocked ports only; repeats on one port never fire.
-		event.RuleUFW:  {Window: src.UFW.Window.D(), MinPorts: src.UFW.MinPorts},
-		event.RuleMail: {Threshold: src.Mail.Threshold, Window: src.Mail.Window.D()},
+		event.RuleMail:     {Threshold: src.Mail.Threshold, Window: src.Mail.Window.D()},
 		// Web: an exploit counts on its own; probes from distinct refused paths.
 		event.RuleWeb: {Window: src.Webserver.Window.D(), MinPorts: src.Webserver.ProbeThreshold, Noun: "paths",
 			InstantKinds: []string{event.KindExploit}},
@@ -272,6 +269,9 @@ func (a *App) logStartup() {
 		"web", c.Sources.Webserver.Enabled, "mail", c.Sources.Mail.Enabled,
 		"honeypot_ports", len(c.Sources.Honeypot.Ports)*boolInt(c.Sources.Honeypot.Enabled),
 		"db", c.Storage.Path)
+	for _, n := range c.Notes() {
+		a.Log.Warn("config: " + n)
+	}
 	if c.Testing.AllowPrivateIPs {
 		a.Log.Warn("testing.allow_private_ips is on: private and reserved addresses are reported (dry run only)")
 	}
@@ -282,11 +282,10 @@ func (a *App) logStartup() {
 const replayLimit = 100_000
 
 // Replay feeds the stored events of the sources with long windows (the
-// honeypot, the web server and the firewall, 24 h by default) back into the
-// detector, so a restart does not reset their counts: an address that hit
-// some ports before the restart and more after is still reported. Addresses
-// already reported stay in cooldown (Reporter.Trigger checks), so nothing is
-// reported twice.
+// honeypot and the web server, 24 h by default) back into the detector, so a
+// restart does not reset their counts: an address that hit some ports before
+// the restart and more after is still reported. Addresses already reported
+// stay in cooldown (Reporter.Trigger checks), so nothing is reported twice.
 func (a *App) Replay(ctx context.Context) error {
 	src := &a.Cfg.Sources
 	if h := &src.Honeypot; h.Enabled {
@@ -303,7 +302,7 @@ func (a *App) Replay(ctx context.Context) error {
 		}
 	}
 	if wb := &src.Webserver; wb.Enabled {
-		err := a.replay(ctx, event.SourceWeb, wb.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
+		return a.replay(ctx, event.SourceWeb, wb.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
 			sig := websig.Classify(websig.ParseDetail(r.Detail))
 			ev := event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleWeb, Detail: r.Detail}
 			switch r.Kind {
@@ -320,18 +319,6 @@ func (a *App) Replay(ctx context.Context) error {
 				}
 			}
 			return ev, true
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if u := &src.UFW; u.Enabled {
-		return a.replay(ctx, event.SourceUFW, u.Window.D(), func(r store.EventRow, ip netip.Addr) (event.Event, bool) {
-			if slices.Contains(u.IgnorePorts, r.Port) {
-				return event.Event{}, false
-			}
-			return event.Event{Time: r.Time, IP: ip, Source: r.Source, Kind: r.Kind, Rule: event.RuleUFW,
-				Port: r.Port, Detail: r.Detail, Categories: u.Categories}, true
 		})
 	}
 	return nil

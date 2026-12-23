@@ -220,8 +220,8 @@ func (d *Detector) Forget(ip netip.Addr) {
 }
 
 // evictStale makes room when the table is full: it drops addresses seen
-// only once, over an hour ago, that never reached a threshold. A busy
-// firewall log brings many such one-off addresses; dropping them keeps
+// only once, over an hour ago, that never reached a threshold. Decoy ports
+// on a busy network bring many such one-off addresses; dropping them keeps
 // room for the ones that come back.
 func (d *Detector) evictStale(now time.Time) {
 	if now.Sub(d.lastEvict) < time.Minute {

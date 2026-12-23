@@ -15,11 +15,11 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
 - **Six sources:**
   - SSH logs (`auth.log` or the systemd journal);
   - fail2ban bans;
-  - your firewall's blocked connections (UFW, or plain iptables/nftables);
+  - your firewall's blocked connections (UFW, or plain iptables/nftables), for the dashboard only;
   - your website's access logs (nginx, Apache): exploit attempts, and bots probing for files like `/.env`;
   - your mail server's logins (Postfix, Dovecot);
-  - a built-in honeypot on decoy ports, including a fake web server.
-- **Reports only clear abuse.** Thresholds filter out noise: a single connection, or a client retrying one port, is never reported on its own.
+  - a built-in honeypot on decoy ports, such as telnet, remote desktop and a fake web server.
+- **Reports only clear abuse** that [AbuseIPDB's rules](https://www.abuseipdb.com/reporting-policy) accept. Thresholds filter out noise: a single connection to one decoy port is never reported on its own, and connections your firewall blocked never are.
 - **One detailed report per attack.** It waits until the address has been quiet for 6 hours (at most 24), then sends the full picture: span, rates, usernames tried, ports, payloads and bans.
 - **Never reports you.** An address that logs in successfully over SSH or to your mail server is trusted for 30 days, so mistyping your own password never gets you reported.
 - **Safe by default:**
@@ -36,12 +36,11 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
 |---|---|---|
 | **SSH** | fails 5 logins in 10 minutes, or makes 3 scanner connections (no handshake) | Brute-Force, SSH (Port Scan for scanners) |
 | **fail2ban** | is banned by any jail | per jail, e.g. `sshd` → Brute-Force, SSH |
-| **Firewall** | hits 10 **different** blocked ports within 24 hours | Port Scan |
 | **Web server** | sends 1 exploit attempt (Log4Shell, path traversal …), or probes 3 **different** sensitive paths your server refused, within 24 hours | Web App Attack; Bad Web Bot for probes |
 | **Mail server** | fails 5 logins in 10 minutes (SMTP, IMAP, POP3) | Brute-Force |
-| **Honeypot** | hits 2 decoy ports, connects 3 times, types a login at the fake telnet prompt, or sends an exploit to the fake web server, within 24 hours | Port Scan, plus SSH or IoT; Brute-Force for a login; Web App Attack for an exploit |
+| **Honeypot** | hits 2 decoy ports, connects 3 times, types a login at a fake telnet prompt, or sends an exploit to the fake web server, within 24 hours | Port Scan, plus SSH or IoT; Brute-Force for a login; Web App Attack for an exploit |
 
-Ordinary 404s on your website, and addresses that log in successfully, are never reported. Everything an address does goes into one report, sent once it has been quiet for 6 hours (or after 24 hours of activity). [How it works](docs/how-it-works.md) explains the details.
+Ordinary 404s on your website, connections your firewall blocked, and addresses that log in successfully are never reported. Everything an address does goes into one report, sent once it has been quiet for 6 hours (or after 24 hours of activity). [How it works](docs/how-it-works.md) explains the details.
 
 ## Example report
 

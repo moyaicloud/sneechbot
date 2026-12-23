@@ -34,13 +34,14 @@ const (
 	KindExploit     = "exploit"       // an exploit attempt or attack tool (web, HTTP decoy)
 )
 
-// Rules group events for threshold counting in the detector.
+// Rules group events for threshold counting in the detector. Firewall events
+// have none: a blocked packet never became a connection, and AbuseIPDB accepts
+// reports of completed TCP connections only.
 const (
 	RuleSSHAuth  = "ssh_auth"
 	RuleSSHScan  = "ssh_scan"
 	RuleFail2ban = "fail2ban"
 	RuleHoneypot = "honeypot"
-	RuleUFW      = "ufw_scan"
 	RuleWeb      = "web"
 	RuleMail     = "mail_auth"
 )
@@ -51,8 +52,8 @@ type Event struct {
 	IP         netip.Addr
 	Source     string
 	Kind       string
-	Rule       string
-	Port       int    // honeypot port, 0 otherwise
+	Rule       string // the detector rule that counts it; empty = record only
+	Port       int    // honeypot or blocked port, 0 otherwise
 	Username   string // only set for KindInvalidUser
 	Detail     string // short, already-sanitised context (jail name, payload, reason)
 	Categories []int  // AbuseIPDB categories this event supports

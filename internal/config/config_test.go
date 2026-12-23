@@ -22,7 +22,7 @@ func TestLoadDefaultsDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Sources.SSH.Threshold != 5 || len(c.Sources.Honeypot.Ports) != 4 || c.Web.Listen != "127.0.0.1:8080" {
+	if c.Sources.SSH.Threshold != 5 || len(c.Sources.Honeypot.Ports) != 7 || c.Web.Listen != "127.0.0.1:8080" {
 		t.Fatalf("defaults lost: %+v", c)
 	}
 }
@@ -71,7 +71,7 @@ func TestValidationErrors(t *testing.T) {
 		"quiet too long": "abuseipdb: {dry_run: true, quiet_period: 25h, max_wait: 48h}",
 		"one connection": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_connections: 1}}",
 		"min ports one":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 1}}",
-		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 5}}",
+		"min ports high": "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 8}}",
 		"bad protocol":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 8088, protocol: ftp}]}}",
 		"http banner":    "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 8088, protocol: http, banner: x}]}}",
 		"one port, two":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}]}}",
@@ -160,5 +160,44 @@ func TestWebPortEnv(t *testing.T) {
 	t.Setenv("SNEECHBOT_WEB_LISTEN", "0.0.0.0:9090")
 	if _, err := Load(write(t, "abuseipdb: {dry_run: true}\n")); err == nil {
 		t.Fatal("public dashboard without a password was accepted")
+	}
+}
+
+// config.yml files written for older versions set the firewall's thresholds.
+// They must keep loading, with a note that the settings do nothing now.
+func TestOldFirewallSettingsStillLoad(t *testing.T) {
+	t.Setenv("ABUSEIPDB_API_KEY", "")
+	c, err := Load(write(t, "abuseipdb: {dry_run: true}\nsources: {ufw: {min_ports: 10, window: 24h, categories: [14], include_udp: true}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(c.Notes(), "\n")
+	for _, want := range []string{"sources.ufw", "min_ports", "window", "categories"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes %q do not mention %q", notes, want)
+		}
+	}
+	c, err = Load(write(t, "abuseipdb: {dry_run: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := c.Notes(); len(n) != 0 {
+		t.Errorf("notes for a default config: %q", n)
+	}
+}
+
+// Decoys on the ports scanners look for most.
+func TestDefaultDecoys(t *testing.T) {
+	got := map[int]HoneypotPort{}
+	for _, p := range Default().Sources.Honeypot.Ports {
+		got[p.Port] = p
+	}
+	for _, port := range []int{23, 1433, 2222, 2323, 3389, 5555, 8088} {
+		if got[port].Name == "" || len(got[port].Categories) == 0 {
+			t.Errorf("decoy %d = %+v", port, got[port])
+		}
+	}
+	if len(got[23].Prompts) == 0 || got[23].Banner == "" {
+		t.Errorf("port 23 has no login prompt: %+v", got[23])
 	}
 }

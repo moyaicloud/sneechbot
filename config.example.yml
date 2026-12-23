@@ -78,22 +78,22 @@ sources:
     jails:
       sshd: [18, 22]
     default_categories: [15] # Hacking
+    # Jails whose bans never count. Jails that read a firewall's log or guard
+    # a UDP service (*ufw*, *portscan*, named-*, asterisk* ...) are left out by
+    # themselves: AbuseIPDB accepts only completed TCP connections. List such a
+    # jail under `jails` to count it anyway.
     ignore_jails: []
 
-  # Firewall: new connection attempts that UFW blocked. An address is reported
-  # as a port scanner once it hits min_ports DIFFERENT blocked ports within
-  # `window`. Hitting the same port again and again never counts on its own
-  # (retries, old clients, monitoring). Stray packets of old connections
-  # (ACK/RST/FIN) and UDP replies are ignored. UFW must log blocked packets:
-  # `sudo ufw logging low` (the default once enabled).
+  # Firewall: new connection attempts that UFW blocked, for the dashboard.
+  # They are never reported, because AbuseIPDB accepts only completed
+  # connections; the honeypot's decoy ports catch port scanners instead. A
+  # block on a decoy port shows that your firewall hides the decoy. UFW must
+  # log blocked packets: `sudo ufw logging low` (the default once enabled).
   ufw:
     enabled: true
     mode: file                # file | journald (kernel journal: `journalctl -k`)
     path: /var/log/ufw.log    # needs rsyslog; or use mode: journald
-    min_ports: 10             # at least 5
-    window: 24h
-    categories: [14]          # Port Scan
-    include_udp: true         # also count UDP probes (not replies)
+    include_udp: true         # also record UDP probes (not replies)
     ignore_ports: []          # e.g. [8443] for a service you closed that clients still try
     retention_days: 14        # firewall events are many: keep them shorter than others
     log_prefixes: ["[UFW BLOCK]"]  # add your own iptables LOG / nftables `log prefix`
@@ -136,9 +136,19 @@ sources:
     # scan, plus the protocol (22 SSH) or device class (23 IoT) it targets.
     # A port with `prompts` is a login decoy: it answers each line with the
     # next prompt, so bots type a username and password into it.
-    # Pick ports no real service uses. Ports below 1024 (23, 3389 ...) need
-    # CAP_NET_BIND_SERVICE, which the provided systemd unit and Docker image grant.
+    # Use only ports no real program on this server needs: a decoy that starts
+    # first keeps the program from starting. Delete the entries you don't want,
+    # and open the others in your firewall. Ports below 1024 need
+    # CAP_NET_BIND_SERVICE, which the systemd unit and Docker image grant.
     ports:
+      - port: 23
+        name: telnet
+        banner: "\r\nlogin: "
+        prompts: ["Password: "]
+        categories: [14, 23]     # Port Scan, IoT Targeted
+      - port: 1433
+        name: mssql              # SQL Server
+        categories: [14]         # Port Scan
       - port: 2222
         name: ssh
         banner: "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n"
@@ -147,7 +157,10 @@ sources:
         name: telnet
         banner: "\r\nlogin: "
         prompts: ["Password: "]
-        categories: [14, 23]     # Port Scan, IoT Targeted
+        categories: [14, 23]
+      - port: 3389
+        name: rdp                # Windows remote desktop
+        categories: [14]
       - port: 5555
         name: adb
         categories: [14, 23]
@@ -157,12 +170,7 @@ sources:
       - port: 8088
         name: http
         protocol: http
-        categories: [14]         # Port Scan
-      # - port: 23
-      #   name: telnet
-      #   banner: "\r\nlogin: "
-      #   prompts: ["Password: "]
-      #   categories: [14, 23]
+        categories: [14]
       # - port: 6379
       #   name: redis
       #   categories: [14, 15]

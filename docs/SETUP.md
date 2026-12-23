@@ -92,7 +92,7 @@ sudo ss -tlnp
 Look at the `Local Address:Port` column:
 - The line whose process is `sshd` (or `systemd` on Ubuntu 24.04, where SSH is socket-activated) shows your SSH port, usually **22**. Write it down.
 - Note any other ports you see on `0.0.0.0` or `*`, such as 80 and 443 for a website. You will keep those open in the firewall.
-- sneechbot's decoys use ports **2222, 2323, 5555 and 8088** by default. If any of them is already in use (some people move SSH to 2222, and some apps use 8088), you will pick another decoy port in step 8.
+- sneechbot's decoys use ports **23, 1433, 2222, 2323, 3389, 5555 and 8088** by default. If one of them is already in use (some people move SSH to 2222, a desktop reached by remote desktop uses 3389, and some apps use 8088), write it down: you leave out that decoy in steps 5 and 8.
 
 ---
 
@@ -121,7 +121,7 @@ A free account can make **1,000 reports and 1,000 lookups a day**. sneechbot sta
 
 ## 5. Set up the firewall
 
-A firewall blocks every connection you haven't explicitly allowed. sneechbot also learns from it: the firewall logs blocked connection attempts, and an address that tries many different closed ports is a port scanner.
+A firewall blocks every connection you haven't explicitly allowed. In this step you also open sneechbot's decoy ports in it, because sneechbot can only catch port scanners that reach a decoy. What the firewall blocks shows up on sneechbot's dashboard, but is never reported: AbuseIPDB accepts only completed connections.
 
 > **Don't lock yourself out.** Always allow your SSH port **before** turning a firewall on. Once it's on, open a **second** SSH session to check you can still log in, before you close the first.
 
@@ -178,23 +178,13 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 ```
 
-**Allow sneechbot's decoy ports**, so attackers can reach the honeypot. If you'll use different decoy ports in step 8, open those instead.
+**Allow sneechbot's decoy ports**, so attackers can reach the honeypot. Leave out every port that a real service on your server uses (step 2):
 
 ```bash
-sudo ufw allow 2222/tcp
+sudo ufw allow 23,1433,2222,2323,3389,5555,8088/tcp comment 'sneechbot decoys'
 ```
 
-```bash
-sudo ufw allow 2323/tcp
-```
-
-```bash
-sudo ufw allow 5555/tcp
-```
-
-```bash
-sudo ufw allow 8088/tcp
-```
+> **Port 23 may bring you a warning from your hosting company.** [Shadowserver](https://shadowserver.org/hp-rewrite/0feb5406cedd9a8459768229924af060) looks for open telnet ports on the whole internet every day and tells network owners. It's only the decoy: nobody can log in there. If you'd rather not get such mails, leave out 23 here and in step 8.
 
 **Turn on logging** so sneechbot can see what UFW blocks. `low` is enough:
 
@@ -236,7 +226,7 @@ This needs some care, because a mistake in firewall rules can lock you out. Keep
 **nftables.** Edit your rules file, usually `/etc/nftables.conf`. In the `input` chain, add the decoy ports to the accepted ports, and add the log rule as the **last** rule, just before the chain's drop policy takes effect:
 
 ```
-tcp dport { 2222, 2323, 5555, 8088 } accept
+tcp dport { 23, 1433, 2222, 2323, 3389, 5555, 8088 } accept
 tcp flags & (syn | ack) == syn limit rate 30/minute log prefix "FW-DROP: "
 ```
 
@@ -263,7 +253,7 @@ sudo iptables -I INPUT <n> -p tcp --syn -m limit --limit 30/min -j LOG --log-pre
 ```
 
 ```bash
-sudo iptables -I INPUT <n> -p tcp -m multiport --dports 2222,2323,5555,8088 -j ACCEPT
+sudo iptables -I INPUT <n> -p tcp -m multiport --dports 23,1433,2222,2323,3389,5555,8088 -j ACCEPT
 ```
 
 Save them so they survive a reboot. This needs the `iptables-persistent` package, which Oracle Cloud's Ubuntu images already have:
@@ -492,7 +482,7 @@ ignore:
 
 **f) fail2ban:** if you installed it in step 6, leave `fail2ban:` as it is. Otherwise set `enabled: false` under it.
 
-**g) Decoy ports:** if 2222, 2323, 5555 or 8088 is used by a real service on your server (step 2), change that `port:` under `honeypot:` → `ports:` to an unused port. Then open the new port in your firewall, as in step 5.
+**g) Decoy ports:** if a real service on your server uses one of the decoy ports (step 2), delete that entry under `honeypot:` → `ports:`. An entry starts at its `- port:` line and ends before the next one. Otherwise the decoy can take the port before the real service starts.
 
 **h) Your website,** if the server runs nginx or Apache. Skip this if it doesn't. sneechbot then reports exploit attempts (such as Log4Shell or path traversal) and bots probing for files like `/.env` or `/.git/config`. Ordinary 404s are never reported. Find your access logs:
 

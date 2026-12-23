@@ -83,6 +83,7 @@
 
 <section class="card">
   <h2>Events <span class="sub">newest {{len .Events}}</span></h2>
+  {{if .Blocked}}<p class="muted small">Connections your firewall blocked are listed here but never reported: AbuseIPDB accepts only completed connections.</p>{{end}}
   <div class="table-wrap"><table class="data">
     <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Source</th><th scope="col">What</th><th scope="col">Port</th><th scope="col">Username</th><th scope="col">Detail</th></tr></thead>
     <tbody>

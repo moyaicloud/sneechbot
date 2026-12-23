@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"path"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/moyaicloud/sneechbot/internal/config"
@@ -27,7 +28,7 @@ func ParseFail2banLine(line string, cfg *config.Fail2ban) (event.Event, bool) {
 		return event.Event{}, false
 	}
 	jail := m[1]
-	if matchJail(jail, cfg.IgnoreJails) {
+	if matchJail(jail, cfg.IgnoreJails) || !JailReportable(jail, cfg) {
 		return event.Event{}, false
 	}
 	ip, err := netip.ParseAddr(m[2])
@@ -44,11 +45,41 @@ func ParseFail2banLine(line string, cfg *config.Fail2ban) (event.Event, bool) {
 	}, true
 }
 
-// JailCategories picks the categories for a jail: an exact entry first, then
-// the longest matching wildcard pattern ("nginx-*"), then the default.
+// unconnectedJails match jails whose bans do not prove a completed TCP
+// connection, which is all AbuseIPDB accepts: they read a firewall's or port
+// scan detector's log, or guard a service that mostly speaks UDP, where the
+// sender's address can be forged.
+var unconnectedJails = []string{
+	"*ufw*", "*iptables*", "*nftables*", "*firewall*", "*portscan*", "*port-scan*", "*port_scan*",
+	"psad*", "portsentry*", "scanlogd*",
+	"named*", "bind9*", "nsd*", "asterisk*", "freeswitch*", "kamailio*", "openvpn*", "wireguard*", "counter-strike*",
+}
+
+// JailReportable reports whether a ban from jail is evidence AbuseIPDB
+// accepts. Listing a jail under jails: overrides the built-in list, for
+// example an asterisk that only speaks TCP.
+func JailReportable(jail string, cfg *config.Fail2ban) bool {
+	if !matchJail(strings.ToLower(jail), unconnectedJails) {
+		return true
+	}
+	pat := jailEntry(jail, cfg)
+	return pat != "" && strings.Trim(pat, "*") != "" // "*" says nothing about this jail
+}
+
+// JailCategories picks the categories for a jail from its entry in jails:,
+// or the default.
 func JailCategories(jail string, cfg *config.Fail2ban) []int {
-	if c, ok := cfg.Jails[jail]; ok {
-		return c
+	if pat := jailEntry(jail, cfg); pat != "" {
+		return cfg.Jails[pat]
+	}
+	return cfg.DefaultCategories
+}
+
+// jailEntry finds the entry of jails: that applies to jail: its exact name,
+// else the longest matching wildcard pattern ("nginx-*"), else "".
+func jailEntry(jail string, cfg *config.Fail2ban) string {
+	if _, ok := cfg.Jails[jail]; ok {
+		return jail
 	}
 	best := ""
 	for pat := range cfg.Jails {
@@ -56,10 +87,7 @@ func JailCategories(jail string, cfg *config.Fail2ban) []int {
 			best = pat
 		}
 	}
-	if best != "" {
-		return cfg.Jails[best]
-	}
-	return cfg.DefaultCategories
+	return best
 }
 
 func matchJail(jail string, patterns []string) bool {

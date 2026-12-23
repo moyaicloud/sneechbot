@@ -199,6 +199,30 @@ func TestEventsBySourceAndUnreported(t *testing.T) {
 	}
 }
 
+// Blocked packets are not activity a report waits for: a spoofed or endless
+// scan must not hold it back.
+func TestLastEventTimeIgnoresFirewall(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+	ip := netip.MustParseAddr("45.135.232.10")
+	if last, err := s.LastEventTime(ctx, ip.String()); err != nil || !last.IsZero() {
+		t.Fatalf("no events: %v %v", last, err)
+	}
+	for _, ev := range []event.Event{
+		{Time: now.Add(-3 * time.Hour), IP: ip, Source: event.SourceSSH, Kind: event.KindAuthFail},
+		{Time: now.Add(-2 * time.Hour), IP: ip, Source: event.SourceHoneypot, Kind: event.KindConnect, Port: 2222},
+		{Time: now, IP: ip, Source: event.SourceUFW, Kind: event.KindBlocked, Port: 445, Detail: "TCP"},
+	} {
+		if err := s.InsertEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last, err := s.LastEventTime(ctx, ip.String()); err != nil || !last.Equal(now.Add(-2*time.Hour)) {
+		t.Fatalf("last activity = %v (%v), want the honeypot hit", last, err)
+	}
+}
+
 func TestPruneSourceEvents(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()

@@ -54,8 +54,8 @@ func TestParseUFWLine(t *testing.T) {
 			t.Errorf("%s: ok=%v port=%d, want ok=%v port=%d", tc.name, ok, ev.Port, tc.ok, tc.port)
 			continue
 		}
-		if ok && (ev.Source != event.SourceUFW || ev.Kind != event.KindBlocked || ev.Rule != event.RuleUFW ||
-			len(ev.Categories) != 1 || ev.Categories[0] != 14) {
+		// No rule and no categories: recorded, never reported.
+		if ok && (ev.Source != event.SourceUFW || ev.Kind != event.KindBlocked || ev.Rule != "" || len(ev.Categories) != 0) {
 			t.Errorf("%s: event = %+v", tc.name, ev)
 		}
 	}

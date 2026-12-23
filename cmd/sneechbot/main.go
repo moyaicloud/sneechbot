@@ -160,6 +160,9 @@ func verify(cfgPath string, testReport bool) error {
 		return err
 	}
 	fmt.Println("config: OK")
+	for _, n := range cfg.Notes() {
+		fmt.Println("note:   " + n)
+	}
 	if cfg.AbuseIPDB.DryRun {
 		fmt.Println("mode:   dry run (reports are recorded, not sent)")
 	} else {

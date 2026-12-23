@@ -12,7 +12,6 @@ import (
 
 	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 	"github.com/moyaicloud/sneechbot/internal/event"
-	"github.com/moyaicloud/sneechbot/internal/ports"
 	"github.com/moyaicloud/sneechbot/internal/store"
 	"github.com/moyaicloud/sneechbot/internal/websig"
 )
@@ -36,7 +35,8 @@ const maxUsernames = 10000
 
 // Evidence accumulates statistics about one address's events, one event at
 // a time, and writes them up as a report comment. It never includes raw
-// log lines, our own addresses or names of real accounts.
+// log lines, our own addresses or names of real accounts, nor anything
+// AbuseIPDB does not accept (see Add).
 type Evidence struct {
 	o   CommentOptions
 	red func(string) string
@@ -72,10 +72,6 @@ type Evidence struct {
 	webProbes   countedSet // sensitive paths probed
 	webExploits countedSet // exploit attempts, by kind
 	webExample  string     // one exploit request, quoted
-
-	fw      int            // connection attempts blocked by the firewall
-	fwPorts map[int]int    // per destination port
-	fwProto map[string]int // per protocol
 }
 
 // NewEvidence returns an empty tally.
@@ -93,8 +89,6 @@ func NewEvidence(o CommentOptions) *Evidence {
 		hpPorts:   map[int]int{},
 		hpPayload: map[int]string{},
 		hpRank:    map[int]int{},
-		fwPorts:   map[int]int{},
-		fwProto:   map[string]int{},
 	}
 }
 
@@ -105,8 +99,12 @@ func (e *Evidence) Count() int { return e.total }
 func (e *Evidence) First() time.Time { return e.first }
 func (e *Evidence) Last() time.Time  { return e.last }
 
-// Add counts one event.
+// Add counts one event. Connections the firewall blocked are left out: they
+// were never completed, and AbuseIPDB does not accept them as evidence.
 func (e *Evidence) Add(r store.EventRow) {
+	if r.Source == event.SourceUFW {
+		return
+	}
 	e.total++
 	span(&e.first, &e.last, r.Time)
 	e.perHour[r.Time.Unix()/3600]++
@@ -144,10 +142,6 @@ func (e *Evidence) Add(r store.EventRow) {
 		} else if sig.Path != "" {
 			e.webProbes.add(e.red(cut(sig.Path, 40)))
 		}
-	case event.SourceUFW:
-		e.fw++
-		e.fwPorts[r.Port]++
-		e.fwProto[r.Detail]++
 	case event.SourceHoneypot:
 		e.hp++
 		e.hpPorts[r.Port]++
@@ -242,9 +236,6 @@ func (e *Evidence) Comment() string {
 			s += fmt.Sprintf("; e.g. \"%s\"", cut(e.webExample, 90))
 		}
 		parts = append(parts, s+".")
-	}
-	if e.fw > 0 {
-		parts = append(parts, e.firewall())
 	}
 	if e.bans > 0 {
 		s := "Banned by fail2ban"
@@ -345,69 +336,6 @@ func (e *Evidence) honeypot() string {
 				shown++
 			}
 		}
-	}
-	return s + "."
-}
-
-// firewall describes the blocked connection attempts. UFW logs only a
-// sample of what it blocks (a few lines a minute by default), so counts are
-// "at least".
-func (e *Evidence) firewall() string {
-	list := make([]int, 0, len(e.fwPorts))
-	for p := range e.fwPorts {
-		list = append(list, p)
-	}
-	lo, hi := slices.Min(list), slices.Max(list)
-	// Most tried first; among equals, well-known services (what the scanner
-	// was after), then by port.
-	slices.SortFunc(list, func(a, b int) int {
-		if c := cmp.Compare(e.fwPorts[b], e.fwPorts[a]); c != 0 {
-			return c
-		}
-		if sa, sb := ports.Service(a) != "", ports.Service(b) != ""; sa != sb {
-			if sa {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a, b)
-	})
-	protos := make([]string, 0, len(e.fwProto))
-	for p := range e.fwProto {
-		protos = append(protos, p)
-	}
-	slices.Sort(protos)
-	proto := protos[0]
-	if len(protos) > 1 {
-		parts := make([]string, len(protos))
-		for i, p := range protos {
-			parts[i] = commas(e.fwProto[p]) + " " + p
-		}
-		proto = strings.Join(parts, ", ")
-	}
-	s := fmt.Sprintf("Firewall: at least %s (%s)", plural(e.fw, "blocked connection attempt"), proto)
-	if len(list) == 1 {
-		return s + " to closed port " + ports.Label(list[0]) + "."
-	}
-	s += fmt.Sprintf(" to %d different closed ports", len(list))
-	if len(list) >= 3 {
-		s += fmt.Sprintf(", from %d to %d", lo, hi)
-	}
-	verb := "including"
-	if e.fwPorts[list[0]] > 1 {
-		verb = "most tried"
-	}
-	shown := list[:min(8, len(list))]
-	out := make([]string, len(shown))
-	for i, p := range shown {
-		out[i] = ports.Label(p)
-		if c := e.fwPorts[p]; c > 1 {
-			out[i] += " (x" + commas(c) + ")"
-		}
-	}
-	s += "; " + verb + ": " + strings.Join(out, ", ")
-	if more := len(list) - len(shown); more > 0 {
-		s += fmt.Sprintf(" (+%s more)", commas(more))
 	}
 	return s + "."
 }

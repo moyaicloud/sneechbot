@@ -184,13 +184,16 @@ func TestPortsIgnoredWithoutMinPorts(t *testing.T) {
 	}
 }
 
-// The firewall rule fires on distinct ports only: hammering one port, however
-// often, never reports an address.
+// rulePorts is a rule that counts only distinct ports.
+const rulePorts = "ports"
+
+// Such a rule fires on distinct ports only: hammering one port, however
+// often, never does.
 func TestPortsOnlyRule(t *testing.T) {
-	d := New(map[string]Rule{event.RuleUFW: {Window: 24 * time.Hour, MinPorts: 10}}, nil, false)
+	d := New(map[string]Rule{rulePorts: {Window: 24 * time.Hour, MinPorts: 10}}, nil, false)
 	blocked := func(ip string, at time.Duration, port int) event.Event {
-		return event.Event{IP: netip.MustParseAddr(ip), Rule: event.RuleUFW, Source: event.SourceUFW,
-			Kind: event.KindBlocked, Port: port, Time: t0.Add(at), Categories: []int{14}}
+		return event.Event{IP: netip.MustParseAddr(ip), Rule: rulePorts, Source: event.SourceHoneypot,
+			Kind: event.KindConnect, Port: port, Time: t0.Add(at), Categories: []int{14}}
 	}
 	for i := 0; i < 500; i++ {
 		if tr := d.Observe(blocked("45.135.232.10", time.Duration(i)*time.Minute, 8080)); tr != nil {
@@ -209,10 +212,10 @@ func TestPortsOnlyRule(t *testing.T) {
 }
 
 func TestEvictsStaleSingleHitsWhenFull(t *testing.T) {
-	d := New(map[string]Rule{event.RuleUFW: {Window: 24 * time.Hour, MinPorts: 10}}, nil, false)
+	d := New(map[string]Rule{rulePorts: {Window: 24 * time.Hour, MinPorts: 10}}, nil, false)
 	d.maxTracked = 3
 	hit := func(ip string, at time.Duration, port int) {
-		d.Observe(event.Event{IP: netip.MustParseAddr(ip), Rule: event.RuleUFW, Port: port, Time: t0.Add(at)})
+		d.Observe(event.Event{IP: netip.MustParseAddr(ip), Rule: rulePorts, Port: port, Time: t0.Add(at)})
 	}
 	hit("45.135.232.1", 0, 1)              // one-off
 	hit("45.135.232.2", 0, 1)              // comes back
@@ -222,7 +225,7 @@ func TestEvictsStaleSingleHitsWhenFull(t *testing.T) {
 	if d.Tracked() != 3 || d.Untracked != 0 {
 		t.Fatalf("tracked=%d untracked=%d", d.Tracked(), d.Untracked)
 	}
-	if _, ok := d.state[key{netip.MustParseAddr("45.135.232.2"), event.RuleUFW}]; !ok {
+	if _, ok := d.state[key{netip.MustParseAddr("45.135.232.2"), rulePorts}]; !ok {
 		t.Fatal("a returning address was evicted")
 	}
 }

@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/moyaicloud/sneechbot/internal/abuseipdb"
 )
 
 // A database created before migration 2 upgrades in place and keeps its data.
@@ -39,6 +42,57 @@ func TestMigrateFromVersion1(t *testing.T) {
 	}
 	if err := s.AllowlistUpsert(ctx, AllowEntry{IP: "198.51.100.7", Reason: AllowManual, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Version 2 queued reports for connections the firewall blocked. After the
+// upgrade those are cancelled, and mixed reports lose the firewall's part.
+func TestMigrateDropsFirewallFromQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(migrations[0])
+	exec(migrations[1])
+	exec(`PRAGMA user_version = 2`)
+	rows := []struct{ ip, status, cats, srcs, wantStatus, wantCats, wantSrcs string }{
+		{"45.135.232.1", "pending", "14", "ufw", "cancelled", "14", "ufw"},
+		{"45.135.232.2", "pending", "14,18,22", "ssh,ufw", "pending", "18,22", "ssh"},
+		{"45.135.232.3", "pending", "14,18,22", "ufw,honeypot,ssh", "pending", "14,18,22", "honeypot,ssh"},
+		{"45.135.232.4", "pending", "14", "fail2ban,ufw", "pending", "14", "fail2ban"},
+		{"45.135.232.5", "pending", "18,22", "ssh", "pending", "18,22", "ssh"},
+		{"45.135.232.6", "sent", "14", "ufw", "sent", "14", "ufw"},
+	}
+	for _, r := range rows {
+		exec(`INSERT INTO reports(ip, status, categories, sources, first_seen, last_seen, due_at, created_at)
+			VALUES(?, ?, ?, ?, 1, 1, 1, 1)`, r.ip, r.status, r.cats, r.srcs)
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, r := range rows {
+		reps, err := s.ReportsForIP(ctx, r.ip)
+		if err != nil || len(reps) != 1 {
+			t.Fatalf("%s: %v %v", r.ip, reps, err)
+		}
+		got := reps[0]
+		if got.Status != r.wantStatus || abuseipdb.JoinCategories(got.Categories) != r.wantCats ||
+			strings.Join(got.Sources, ",") != r.wantSrcs {
+			t.Errorf("%s: %s %v %v, want %s %s %s", r.ip, got.Status, got.Categories, got.Sources,
+				r.wantStatus, r.wantCats, r.wantSrcs)
+		}
 	}
 }
 

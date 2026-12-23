@@ -147,6 +147,30 @@ func TestParseFail2ban(t *testing.T) {
 	}
 }
 
+// Bans from jails that read firewall logs or guard UDP services are not
+// based on completed TCP connections, which is all AbuseIPDB accepts.
+func TestFail2banJailsWithoutConnections(t *testing.T) {
+	cfg := config.Default().Sources.Fail2ban
+	ban := func(jail string) string {
+		return "2026-12-03 14:06:23,123 fail2ban.actions        [812]: NOTICE  [" + jail + "] Ban 45.135.232.10"
+	}
+	for _, jail := range []string{"ufw", "UFW-block", "iptables-portscan", "portscan", "named-refused", "asterisk", "psad"} {
+		if ev, ok := ParseFail2banLine(ban(jail), &cfg); ok {
+			t.Errorf("jail %s: ban counted: %+v", jail, ev)
+		}
+	}
+	for _, jail := range []string{"sshd", "nginx-http-auth", "recidive", "dovecot", "custom"} {
+		if _, ok := ParseFail2banLine(ban(jail), &cfg); !ok {
+			t.Errorf("jail %s: ban not counted", jail)
+		}
+	}
+	// Listing the jail in jails: says that its service uses TCP.
+	cfg.Jails["asterisk"] = []int{18}
+	if ev, ok := ParseFail2banLine(ban("asterisk"), &cfg); !ok || !equalInts(ev.Categories, []int{18}) {
+		t.Errorf("listed jail not counted: %v %+v", ok, ev)
+	}
+}
+
 func equalInts(a, b []int) bool {
 	if len(a) != len(b) {
 		return false

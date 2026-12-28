@@ -25,7 +25,7 @@ sneechbot reads one YAML file:
 - [Storage](#storage)
 - [Testing](#testing)
 
-After changing the file, restart sneechbot: `sudo systemctl restart sneechbot`, or `docker compose up -d` for Docker. To check a config without starting the bot, run `sudo sneechbot verify`.
+After changing the file, restart sneechbot: `sudo systemctl restart sneechbot`, or `docker compose restart` for Docker. To check a config without starting the bot, run `sudo sneechbot verify`.
 
 ---
 
@@ -78,7 +78,7 @@ The free AbuseIPDB plan allows 1,000 reports and 1,000 lookups a day. `sudo snee
 
 ## Addresses that are never reported
 
-`ignore:` lists addresses and networks that sneechbot never reports. Their events aren't even stored. Add:
+`ignore:` lists addresses and networks that sneechbot never reports. Their events aren't even stored, and their logins aren't listed. `sneechbot setup` adds the address you're connected from. Add:
 - your own IPs, and your office or VPN ranges;
 - any monitoring service that connects to SSH or scans the server.
 
@@ -216,7 +216,7 @@ sources:
 
 ### Web server (nginx, Apache)
 
-Under `sources: webserver:`. Off by default: turn it on if the server runs a website. It reads access logs in the **combined** or **common** format, which are the defaults of nginx and Apache.
+Under `sources: webserver:`. Off by default: turn it on if the server runs a website. It reads access logs in the **combined** or **common** format, which are the defaults of nginx and Apache. A format of your own must start the same way: address, two more fields, `[time]`, `"request"`, status.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -235,7 +235,9 @@ What counts:
 - **A probe for a sensitive path counts together with others,** and only if your server refused it (400, 403, 404, 405, 410 or 444). Sensitive paths include `/.env`, `/.git/`, phpMyAdmin, admin consoles, and backups or database dumps. A path your server served (200), or asked a password for (401), never counts. Several pages of one application are one probe, and so are paths that old links lead to, such as `/wp-login.php` and `/cgi-bin/`.
 - **These never count:** ordinary 404s, words such as `union select` or `/etc/passwd` in a search or a page title, and a `../` in an ordinary link.
 
-**Behind Cloudflare** (or another proxy), your web server logs the proxy's address instead of the visitor's, unless you restore it with nginx's `real_ip` module or Apache's `mod_remoteip`. Requests logged with Cloudflare's addresses are skipped, so Cloudflare is never reported, and the source turns **Down** with this explanation until the log shows real addresses. A local reverse proxy (`127.0.0.1`) is already ignored as a private address.
+**Behind Cloudflare** (or another proxy), your web server logs the proxy's address instead of the visitor's. Requests logged with Cloudflare's addresses are skipped, so Cloudflare is never reported, and the source turns **Down** with this explanation until the log shows real addresses. A local reverse proxy (`127.0.0.1`) is already ignored as a private address.
+
+To log the visitors' addresses, set up nginx's `real_ip` module or Apache's `mod_remoteip`, as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/). If the site comes through a Cloudflare Tunnel, trust `127.0.0.1` there instead of Cloudflare's ranges. Then turn the source on.
 
 ### Mail server (Postfix, Dovecot)
 
@@ -350,7 +352,7 @@ Addresses added here are single IPs. For networks, use `ignore` in the config.
 
 ## Alerts
 
-sneechbot can write to you on **Discord, Telegram or [ntfy](https://ntfy.sh/)**, so you don't have to open the dashboard to know that something needs you. [Step 11 of the setup guide](SETUP.md#11-get-alerts-on-your-phone) shows how to set each one up. You can use several at once.
+sneechbot can write to you on **Discord, Telegram or [ntfy](https://ntfy.sh/)**, so you don't have to open the dashboard to know that something needs you. `sudo sneechbot setup` helps you connect one; to do it by hand, or with Docker, see the [setup guide](SETUP.md#alerts-on-your-phone). You can use several at once.
 
 Alerts are off until you put a chat service into the [env file](#secrets-and-environment-variables). Then you get these messages, unless you change them under `notify:`:
 

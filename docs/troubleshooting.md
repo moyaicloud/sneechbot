@@ -39,13 +39,13 @@ For Docker, use `docker compose logs --tail 50` instead.
 | `permission denied` | sneechbot's user can't read the log. Check with `stat -c '%U %G %a %n' /var/log/auth.log`. The systemd unit reads through the `adm` group, and Docker through group 4 (`group_add` in `docker-compose.yml`). If your logs belong to another group, change that. |
 | SSH: `no such file` | There's no `/var/log/auth.log` (Debian 12+, minimal images). Set `sources.ssh.mode: journald` (systemd install), or install `rsyslog`. |
 | UFW: `no such file` | There's no `/var/log/ufw.log` yet. It appears once UFW has logged a block, which takes minutes on an internet-facing server. Check that UFW is active and logging (`sudo ufw status verbose`). Without `rsyslog`, set `sources.ufw.mode: journald`. If you don't use UFW, set `sources.ufw.enabled: false`. |
-| `journalctl exited` | journald mode can't run `journalctl`. The systemd unit gives access through the `systemd-journal` group. In Docker, journald mode isn't available: use log files. |
+| `journalctl exited: …` | sneechbot can't read the systemd journal. If it says *there is nothing in the journal that sneechbot may read*, its user isn't in the right group: run `sudo sneechbot setup` again, which repairs the service. In Docker, journald mode isn't available: use log files. |
 | Web: `no access log matches …` | A pattern in `sources.webserver.paths` matched no file. Check with `ls -l /var/log/nginx/` (Apache: `/var/log/apache2/`) and fix the pattern. New files are picked up within a minute. |
 | Web: `no such file` | The access log doesn't exist yet, or `paths` names the wrong file. nginx: `/var/log/nginx/access.log`; Apache: `/var/log/apache2/access.log`. |
 | Web: `… requests skipped: the log shows Cloudflare's addresses` | The website is behind Cloudflare, and the web server logs Cloudflare's addresses instead of your visitors'. Set up nginx's `real_ip` or Apache's `mod_remoteip` as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/), then restart sneechbot. |
 | Mail: `no such file` | There's no `/var/log/mail.log` (Debian 12+, no `rsyslog`). Set `sources.mail.mode: journald` (systemd install). If the server doesn't run a mail server, set `sources.mail.enabled: false`. |
 | Database: `database or disk is full`, `disk I/O error`, `attempt to write a readonly database` | sneechbot can't store anything. It stops reading and reporting until it can, and then catches up with the logs, so nothing is lost. Check the free space with `df -h /var/lib/sneechbot`, and see [Free some disk space](#free-some-disk-space). |
-| Honeypot port: `address already in use` | A real service uses that port. Pick another one in `sources.honeypot.ports`, and open it in the firewall. |
+| Honeypot port: `address already in use` | A real program uses that port. Leave the decoy out with `skip_ports: [<port>]` under `sources:` → `honeypot:`. |
 | Honeypot port: `the firewall blocks this port` | The firewall logged a block on the decoy port, so attackers never reach it. Open it, for example `sudo ufw allow 2222/tcp`. It turns **OK** with the next connection that gets through. Also check your cloud provider's firewall panel. |
 
 ### Free some disk space
@@ -161,12 +161,17 @@ The dashboard's **Sources** panel lists every service with its last message. A s
 
 | Symptom | Fix |
 |---|---|
+| `The requested URL returned error: 404` | A new version was published a moment ago, and its files are still being built: try again in a few minutes. Or no version has been published at all: [build it from source](SETUP.md#appendix-c-build-it-from-source). |
+| `couldn't download …` | The server can't reach GitHub. Check with `curl -I https://github.com`. |
+| `the download is damaged (its checksum is wrong)` | Nothing was installed. Run the command again. If it happens every time, something between your server and GitHub changes the file, such as a proxy. |
+| `there is no download for …` | There are downloads for Intel/AMD (x86-64) and 64-bit ARM processors. For others, [build it from source](SETUP.md#appendix-c-build-it-from-source). |
 | `there is no terminal to ask questions in` | The setup asks a few things. Run the command in a normal SSH session, or let it take the recommended answers: end it with `\| sudo sh -s -- -yes` instead of `\| sudo sh`. |
 | `sneechbot is running here, but not with /etc/sneechbot/config.yml` | An older or different installation is running. Stop it (`sudo systemctl stop sneechbot`), then run the setup again. If you use a config file somewhere else, move it to `/etc/sneechbot/config.yml` first. |
 | `the settings in /etc/sneechbot/config.yml have a problem, so nothing was changed` | The message names the setting. Fix it, check with `sudo sneechbot verify`, and run the setup again. |
+| `it was installed, but doesn't answer` | Its last messages are below that line, and [It won't start](#it-wont-start) explains the usual ones. After an update from a much older version, the database may still be converting: look again with `systemctl status sneechbot`. |
 | `this server doesn't run systemd` | Use [Docker](SETUP.md#appendix-a-docker-instead-of-systemd). |
 | `sneechbot: command not found` with `sudo` (Rocky, Alma, Red Hat) | There, `sudo` doesn't look in `/usr/local/bin`. Write the whole path: `sudo /usr/local/bin/sneechbot verify`. |
 | `make: command not found` | `sudo apt install -y make git` |
-| `go: command not found`, or `go.mod requires go >= 1.26` | Install Go from go.dev; see [SETUP.md, step 7.1](SETUP.md#71-install-go). |
+| `go: command not found`, or `go.mod requires go >= 1.26` | Install Go from go.dev; see [Install Go](SETUP.md#install-go). |
 | `sudo make build` fails to find Go | Build without `sudo` (`make build`). Only `sudo make install` needs root. |
-| `cannot stat 'bin/sneechbot'` during `make install` | Run `make build` first, in the project folder. |
+| `./bin/sneechbot: No such file or directory` during `make install` | Run `make build` first, in the project folder. |

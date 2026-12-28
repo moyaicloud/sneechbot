@@ -1,33 +1,36 @@
 # Setting up sneechbot on a fresh server
 
-This guide takes you from a brand-new Linux server to a running sneechbot. No previous experience is assumed: every command is explained, and where servers differ (how SSH is logged, which firewall you have) you check your own server and follow the matching branch.
+This guide takes you from a brand-new Linux server to a running sneechbot. No previous experience is assumed: every command is explained, and where servers differ, you check your own and follow the matching part.
 
 By the end you will have:
 - a firewall that blocks everything you don't use;
 - fail2ban banning SSH brute-forcers;
-- sneechbot watching SSH, fail2ban, the firewall and its own decoy ports, and reporting attackers to AbuseIPDB;
-- the sneechbot dashboard, opened safely from your own computer.
+- sneechbot watching your server, reporting attackers to AbuseIPDB, and writing to you when something needs you;
+- its dashboard, opened safely from your own computer.
 
-It takes about 30–45 minutes.
+It takes about 20–30 minutes.
+
+> **Is your server set up already,** with a firewall and fail2ban? Then [get a key](#3-get-an-abuseipdb-api-key) and go straight to [step 6](#6-install-sneechbot), where one command does the rest.
+>
+> **Do you have an older sneechbot?** See [Updating an older install](#updating-an-older-install).
 
 **Contents**
 
 - [How to read this guide](#how-to-read-this-guide)
 - [1. What you need](#1-what-you-need)
 - [2. Log in and prepare the server](#2-log-in-and-prepare-the-server)
-- [3. Find out how your server logs SSH](#3-find-out-how-your-server-logs-ssh)
-- [4. Get an AbuseIPDB API key](#4-get-an-abuseipdb-api-key)
-- [5. Set up the firewall](#5-set-up-the-firewall)
-- [6. Install fail2ban](#6-install-fail2ban)
-- [7. Build and install sneechbot](#7-build-and-install-sneechbot)
-- [8. Configure sneechbot](#8-configure-sneechbot)
-- [9. Start it and check it](#9-start-it-and-check-it)
-- [10. Open the dashboard](#10-open-the-dashboard)
-- [11. Get alerts on your phone](#11-get-alerts-on-your-phone)
-- [12. Dry run first, then go live](#12-dry-run-first-then-go-live)
-- [13. Everyday tasks](#13-everyday-tasks)
+- [3. Get an AbuseIPDB API key](#3-get-an-abuseipdb-api-key)
+- [4. Set up the firewall](#4-set-up-the-firewall)
+- [5. Install fail2ban](#5-install-fail2ban)
+- [6. Install sneechbot](#6-install-sneechbot)
+- [7. Open the dashboard](#7-open-the-dashboard)
+- [8. Dry run first, then go live](#8-dry-run-first-then-go-live)
+- [9. Everyday tasks](#9-everyday-tasks)
+- [Updating an older install](#updating-an-older-install)
 - [Appendix A: Docker instead of systemd](#appendix-a-docker-instead-of-systemd)
 - [Appendix B: Other Linux distributions](#appendix-b-other-linux-distributions)
+- [Appendix C: Build it from source](#appendix-c-build-it-from-source)
+- [Appendix D: Change settings by hand](#appendix-d-change-settings-by-hand)
 
 ---
 
@@ -37,23 +40,15 @@ It takes about 30–45 minutes.
 - **Replace anything in `<angle brackets>`** with your own value, without the brackets. For example, `<your-server-ip>` becomes `203.0.113.10`.
 - **`sudo`** runs a command as the administrator (root) and may ask for your password. If you are logged in as `root`, you can leave `sudo` out. On Debian, `sudo` may not be installed at all if you log in as root: either leave it out, or install it with `apt install -y sudo`.
 - **Editing files:** the guide uses `nano`, a simple text editor. Inside it, use the arrow keys to move, then save with **Ctrl+O** followed by **Enter**, and quit with **Ctrl+X**.
-- **Keep notes.** Several steps ask you to check something and write down the answer. Later steps refer back to it. A small checklist:
-
-  | Question | Your answer |
-  |---|---|
-  | Distribution and version (step 2) | |
-  | SSH port (step 2) | |
-  | `/var/log/auth.log` exists? (step 3) | |
-  | Firewall type: UFW, nftables/iptables, or none (step 5) | |
-  | `/var/log/ufw.log` exists? (step 5) | |
+- **Write down two things** as you go: your SSH port (step 2) and which firewall you have (step 4). Step 5 needs both.
 
 ---
 
 ## 1. What you need
 
-- **A Linux server** (a VPS or a machine at home), running **Ubuntu 22.04 or 24.04**, or **Debian 12 or 13**. Other distributions are covered briefly in [Appendix B](#appendix-b-other-linux-distributions). 1 GB of RAM is plenty: sneechbot uses about 20–40 MB.
+- **A Linux server** (a VPS or a machine at home), running **Ubuntu 22.04, 24.04 or 26.04**, or **Debian 12 or 13**. Other distributions are covered briefly in [Appendix B](#appendix-b-other-linux-distributions). 1 GB of RAM is plenty: sneechbot uses about 20–40 MB.
 - **SSH access** to it, as `root` or as a user that can use `sudo`.
-- **An AbuseIPDB account.** Step 4 creates one if you don't have it.
+- **An AbuseIPDB account.** Step 3 creates one if you don't have it.
 - **Optional:** a domain on Cloudflare, only if you later want to open the dashboard through a Cloudflare Tunnel.
 
 ---
@@ -68,65 +63,45 @@ ssh <user>@<your-server-ip>
 
 Use `root` as the user if your provider gave you root access, otherwise the user name they gave you.
 
-**Check which system you have.** This prints the name and version, for example `Ubuntu 24.04.1 LTS` or `Debian GNU/Linux 12 (bookworm)`. Write it down.
-
-```bash
-grep PRETTY_NAME /etc/os-release
-```
-
-**Update the system and install the basic tools.** These are `git` (downloads the code), `make` (builds it), `curl` (downloads files) and `nano` (edits files):
+**Update the system and install the basic tools:** `curl` downloads files, and `nano` edits them.
 
 ```bash
 sudo apt update && sudo apt upgrade -y
 ```
 
 ```bash
-sudo apt install -y git make curl ca-certificates nano
+sudo apt install -y curl ca-certificates nano
 ```
 
-**Find out which port SSH uses,** and what else listens on the network. You need this so the firewall doesn't lock you out, and so sneechbot's decoy ports don't clash with a real service.
+**Find out which port SSH uses,** and what else listens on the network. You need this so that the firewall doesn't lock you out.
 
 ```bash
 sudo ss -tlnp
 ```
 
 Look at the `Local Address:Port` column:
-- The line whose process is `sshd` (or `systemd` on Ubuntu 24.04, where SSH is socket-activated) shows your SSH port, usually **22**. Write it down.
+- The line whose process is `sshd` (or `systemd` on newer Ubuntu versions, where SSH is socket-activated) shows your SSH port, usually **22**. Write it down.
 - Note any other ports you see on `0.0.0.0` or `*`, such as 80 and 443 for a website. You will keep those open in the firewall.
-- sneechbot's decoys use ports **23, 1433, 2222, 2323, 3389, 5555 and 8088** by default. If one of them is already in use (some people move SSH to 2222, a desktop reached by remote desktop uses 3389, and some apps use 8088), write it down: you leave out that decoy in steps 5 and 8.
 
 ---
 
-## 3. Find out how your server logs SSH
-
-sneechbot learns about failed SSH logins from the system log. Servers store it in one of two ways:
-
-```bash
-ls -l /var/log/auth.log
-```
-
-- **The file exists** (usual on Ubuntu): your SSH log is a **file**. Write down "auth.log: yes".
-- **`No such file or directory`** (usual on Debian 12 and newer, and on minimal images): the log lives only in the **systemd journal**. Write down "auth.log: no". sneechbot reads the journal directly, so nothing needs installing; you'll set one option in step 8.
-
----
-
-## 4. Get an AbuseIPDB API key
+## 3. Get an AbuseIPDB API key
 
 1. Go to [abuseipdb.com](https://www.abuseipdb.com/), sign up for a free account, and confirm your email address.
 2. Open your account's API page, [abuseipdb.com/account/api](https://www.abuseipdb.com/account/api), and create a new API key. Name it something like `sneechbot`.
-3. Copy the key and keep it somewhere safe for step 8. **Treat it like a password:** anyone with it can report addresses in your name.
+3. Copy the key and keep it somewhere safe for step 6. **Treat it like a password:** anyone with it can report addresses in your name.
 
-A free account can make **1,000 reports and 1,000 lookups a day**. sneechbot stays under 950 of each by default. AbuseIPDB lists higher limits for other account types (for example 3,000 a day for webmasters); once sneechbot is installed, `sudo sneechbot verify report` shows your account's real limits.
+A free account can make **1,000 reports and 1,000 lookups a day**. sneechbot stays under 950 of each by default. AbuseIPDB lists higher limits for other account types, for example 3,000 a day for webmasters.
 
 ---
 
-## 5. Set up the firewall
+## 4. Set up the firewall
 
-A firewall blocks every connection you haven't explicitly allowed. In this step you also open sneechbot's decoy ports in it, because sneechbot can only catch port scanners that reach a decoy. What the firewall blocks shows up on sneechbot's dashboard, but is never reported: AbuseIPDB accepts only completed connections.
+A firewall blocks every connection you haven't explicitly allowed. What it blocks shows up on sneechbot's dashboard, but is never reported: AbuseIPDB accepts only completed connections.
 
 > **Don't lock yourself out.** Always allow your SSH port **before** turning a firewall on. Once it's on, open a **second** SSH session to check you can still log in, before you close the first.
 
-### 5.1 Find out which firewall you have
+### 4.1 Find out which firewall you have
 
 Run these three checks:
 
@@ -142,20 +117,20 @@ sudo nft list ruleset
 sudo iptables -S
 ```
 
-Then pick your branch:
+Then pick your branch, and write down which one it is:
 
 | What you see | Your situation | Follow |
 |---|---|---|
-| `ufw status` says **Status: active** | UFW is already on | [5.2](#52-ufw-recommended). Skip the "enable" step, but check the rest. |
-| `ufw status` says **inactive**, or `ufw: command not found`, and the other two commands show no rules of their own (only lines like `-P INPUT ACCEPT`, or nothing) | No firewall yet | [5.2](#52-ufw-recommended): install and enable UFW |
-| No UFW, but `nft` or `iptables` print real rules (lines with `accept`, `drop`, `REJECT`, `-A INPUT …`) | A plain nftables/iptables firewall, set up by you or by your provider's image | [5.3](#53-plain-nftables-or-iptables) |
-| You don't want a firewall | Not recommended | [5.4](#54-no-firewall) |
+| `ufw status` says **Status: active** | UFW is already on | [4.2](#42-ufw-recommended). Skip the "enable" step, but check the rest. |
+| `ufw status` says **inactive**, or `ufw: command not found`, and the other two commands show no rules of their own (only lines like `-P INPUT ACCEPT`, or nothing) | No firewall yet | [4.2](#42-ufw-recommended): install and enable UFW |
+| No UFW, but `nft` or `iptables` print real rules (lines with `accept`, `drop`, `REJECT`, `-A INPUT …`) | A plain nftables/iptables firewall, set up by you or by your provider's image | [4.3](#43-plain-nftables-or-iptables) |
+| You don't want a firewall | Not recommended, but sneechbot works without one | Go on with [step 5](#5-install-fail2ban) |
 
-> **Oracle Cloud users:** Oracle says *"Do not use Uncomplicated Firewall (UFW) to edit firewall rules on an Ubuntu image. Using UFW to edit rules might cause an instance not to boot."* Its images come with firewall rules that allow only SSH. Follow [5.3](#53-plain-nftables-or-iptables).
+> **Oracle Cloud users:** Oracle says *"Do not use Uncomplicated Firewall (UFW) to edit firewall rules on an Ubuntu image. Using UFW to edit rules might cause an instance not to boot."* Its images come with firewall rules that allow only SSH. Follow [4.3](#43-plain-nftables-or-iptables).
 
-> **Cloud firewalls:** many providers also have a firewall in their web panel, such as AWS security groups, Oracle security lists, or the Hetzner and DigitalOcean cloud firewalls. If yours has one, open the decoy ports there too, or no attacker will ever reach them.
+> **Your hosting company's firewall:** many providers also have a firewall in their web panel, such as AWS security groups, Oracle security lists, or the Hetzner and DigitalOcean cloud firewalls. If yours has one, open sneechbot's decoy ports there: **23, 1433, 2222, 2323, 3389, 5555 and 8088** (TCP). Otherwise no attacker ever reaches them. Leave out a port that a real program on your server uses.
 
-### 5.2 UFW (recommended)
+### 4.2 UFW (recommended)
 
 **Install UFW** if `ufw status` said `command not found`. It's usually preinstalled on Ubuntu.
 
@@ -179,27 +154,13 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 ```
 
-**Allow sneechbot's decoy ports**, so attackers can reach the honeypot. Leave out every port that a real service on your server uses (step 2):
-
-```bash
-sudo ufw allow 23,1433,2222,2323,3389,5555,8088/tcp comment 'sneechbot decoys'
-```
-
-> **Port 23 may bring you a warning from your hosting company.** [Shadowserver](https://shadowserver.org/hp-rewrite/0feb5406cedd9a8459768229924af060) looks for open telnet ports on the whole internet every day and tells network owners. It's only the decoy: nobody can log in there. If you'd rather not get such mails, leave out 23 here and in step 8.
-
-**Turn on logging** so sneechbot can see what UFW blocks. `low` is enough:
-
-```bash
-sudo ufw logging low
-```
-
 **Turn the firewall on.** Answer `y` when it warns about SSH connections, since you already allowed SSH:
 
 ```bash
 sudo ufw enable
 ```
 
-**Check it.** You should see `Status: active`, `Logging: on (low)`, `Default: deny (incoming)`, and your allowed ports:
+**Check it.** You should see `Status: active`, `Default: deny (incoming)`, and your allowed ports:
 
 ```bash
 sudo ufw status verbose
@@ -207,20 +168,13 @@ sudo ufw status verbose
 
 Now **open a second SSH session** from your computer and make sure you can still log in.
 
-**Check where UFW's log goes.** Ubuntu writes it to `/var/log/ufw.log` (through `rsyslog`), but the file only appears once something has been blocked. Wait a few minutes (the internet scans every server constantly), then:
+sneechbot's decoy ports come later: the installation in step 6 offers to open them.
 
-```bash
-ls -l /var/log/ufw.log
-```
-
-- **The file exists:** write down "ufw.log: yes".
-- **It doesn't, and you had no `auth.log` in step 3 either:** your server has no `rsyslog`, so UFW's messages go to the journal. Write down "ufw.log: no". You'll set sneechbot to read the journal in step 8.
-
-### 5.3 Plain nftables or iptables
+### 4.3 Plain nftables or iptables
 
 Use this if your server already has its own nftables or iptables rules and you'd rather keep them. Two things are needed:
-1. **The decoy ports must be allowed.**
-2. **Dropped connection attempts must be logged** with a label of your choice. This guide uses `FW-DROP: `. The kernel then writes lines in the same format UFW uses, and sneechbot reads them.
+1. **The decoy ports must be allowed.** Leave out those that a real program on your server uses (step 2).
+2. **Dropped connection attempts must be logged** with a label of your choice. This guide uses `FW-DROP: `. The kernel then writes lines in the same format UFW uses. sneechbot's setup finds the label by itself, as long as it contains a word like *drop*, *block*, *deny* or *reject*.
 
 This needs some care, because a mistake in firewall rules can lock you out. Keep a second SSH session open while you work.
 
@@ -273,15 +227,9 @@ sudo netfilter-persistent save
 sudo journalctl -k --since "10 min ago" | grep FW-DROP | head
 ```
 
-**Write down where kernel messages go.** If `/var/log/kern.log` exists (`ls -l /var/log/kern.log`), sneechbot can read that file. If it doesn't, sneechbot reads the journal. You'll set this in step 8.
-
-### 5.4 No firewall
-
-If you run no firewall, sneechbot's firewall source has nothing to read, so you'll switch it off in step 8. The SSH, fail2ban and honeypot sources still work, and the decoy ports are reachable without any extra step. A firewall is still strongly recommended.
-
 ---
 
-## 6. Install fail2ban
+## 5. Install fail2ban
 
 fail2ban watches your SSH log and temporarily bans addresses that fail to log in too often, by adding a firewall rule. sneechbot then reads fail2ban's own log and includes the bans in its reports.
 
@@ -313,7 +261,7 @@ findtime = 10m
 maxretry = 5
 # Never ban these. Add your home IP so you can't lock yourself out.  <-
 ignoreip = 127.0.0.1/8 ::1 <your-home-ip>
-# How bans are applied. Pick the line for your firewall from step 5:  <-
+# How bans are applied. Pick the line for your firewall from step 4:  <-
 banaction = ufw
 #banaction = nftables
 #banaction = iptables-multiport
@@ -326,7 +274,7 @@ port = ssh
 
 How to fill it in:
 - **`<your-home-ip>`:** search "what is my IP" in a browser on your home computer. Remove the placeholder if you don't want to add one.
-- **`banaction`:** use `ufw` if you followed 5.2, so bans show in `sudo ufw status`. Use `nftables` for nftables, and `iptables-multiport` for iptables. Without a firewall, keep `nftables`: fail2ban creates its own nftables table.
+- **`banaction`:** use `ufw` if you followed 4.2, so bans show in `sudo ufw status`. Use `nftables` for nftables, and `iptables-multiport` for iptables. Without a firewall, keep `nftables`: fail2ban creates its own nftables table.
 - **`port`:** set your SSH port number if it isn't 22, for example `port = 2200`.
 
 **Don't** also enable fail2ban's own `abuseipdb` action. sneechbot already reports fail2ban's bans, and both would report the same addresses.
@@ -345,7 +293,7 @@ sudo fail2ban-client status
 sudo fail2ban-client status sshd
 ```
 
-**If fail2ban won't start:** run `sudo journalctl -u fail2ban -n 30`. If it says it *can't find any log file for the sshd jail*, your server has no `auth.log` (step 3) and fail2ban isn't reading the journal. Add these two lines under `[sshd]` in `jail.local`, then restart fail2ban:
+**If fail2ban won't start:** run `sudo journalctl -u fail2ban -n 30`. If it says it *can't find any log file for the sshd jail*, your server has no `/var/log/auth.log`, and fail2ban isn't reading the journal. Add these two lines under `[sshd]` in `jail.local`, then restart fail2ban:
 
 ```ini
 backend = systemd
@@ -360,11 +308,349 @@ ls -l /var/log/fail2ban.log
 
 ---
 
-## 7. Build and install sneechbot
+## 6. Install sneechbot
 
-### 7.1 Install Go
+One command downloads sneechbot, asks you a few questions, and starts it as a service:
 
-sneechbot is written in Go and needs **Go 1.26 or newer** to build. Distribution packages are usually older (Ubuntu 24.04 ships 1.22), so install the official release from go.dev. These commands pick the newest version and your server's processor type automatically:
+```bash
+curl -fsSL https://github.com/moyaicloud/sneechbot/releases/latest/download/install.sh | sudo sh
+```
+
+<details>
+<summary>You'd rather read the script before you run it?</summary>
+
+It's short: it downloads the program for your server, checks that the download is complete and unchanged, and starts the program's own setup. Download it, read it (quit with **q**), then run it:
+
+```bash
+curl -fsSLO https://github.com/moyaicloud/sneechbot/releases/latest/download/install.sh
+```
+
+```bash
+less install.sh
+```
+
+```bash
+sudo sh install.sh
+```
+
+</details>
+
+**First, it shows what it found** on your server. For example:
+
+```
+On this server:
+  SSH logins    /var/log/auth.log
+  fail2ban      /var/log/fail2ban.log
+  firewall      UFW, /var/log/ufw.log
+  website       /var/log/nginx/*access.log
+  mail server   none
+  decoy ports   23, 1433, 2222, 2323, 5555, 8088 (not 3389: in use)
+  dashboard     port 8080, open only to this server itself
+  your address  203.0.113.7, never reported
+```
+
+**Decoy ports** look open, but there's nothing behind them. Nobody has a reason to connect to them, so an address that tries several is looking for a way in. Ports that a real program uses are left out.
+
+**Then it asks.** Nothing on your server changes before the last answer, so you can stop with **Ctrl+C** at any time and start over.
+
+| It asks about | What to do |
+|---|---|
+| **Your AbuseIPDB key** | Paste the key from step 3 and press Enter. It stays invisible while you paste. sneechbot tries it at once. |
+| **This server's public address** | You see this only if the server doesn't know its own address, as at AWS, Google Cloud, Azure and Oracle. Enter the address you use with `ssh`. sneechbot keeps it out of its reports. |
+| **Dry run** | Press Enter. Nothing is sent to AbuseIPDB until you turn this off in step 8. |
+| **Alerts** | Choose how sneechbot writes to you when someone may have broken in, when something stops working, and once a day with a summary. ntfy is the quickest if you use neither Telegram nor Discord. The setup explains every step and sends a test message. |
+| **Decoy ports** | Press Enter to open them in UFW. For another firewall, it shows you the commands. |
+
+**At the end, it shows how every part is doing.** Each line should say `OK`:
+
+```
+sneechbot is running.
+  fail2ban        OK    following /var/log/fail2ban.log
+  honeypot        OK
+  honeypot:1433   OK    listening on :1433
+  …
+  ssh             OK    following /var/log/auth.log
+  ufw             OK    following /var/log/ufw.log
+```
+
+If one says `Down`, its message says why, and [troubleshooting.md](troubleshooting.md#a-source-is-down) has the fixes.
+
+**What is on your server now:**
+
+| Where | What |
+|---|---|
+| `/usr/local/bin/sneechbot` | The program. |
+| `/etc/sneechbot/config.yml` | Your settings. The file is short: whatever isn't in it has its default. |
+| `/etc/sneechbot/sneechbot.env` | Your secrets: the API key and the access to your chat service. Only root can read it. |
+| `/var/lib/sneechbot/` | The history: events, reports and logins. |
+| the service `sneechbot` | Starts sneechbot after every reboot. It runs as a user of its own, which can read logs but can't change anything outside `/var/lib/sneechbot`, and gets at most 256 MB of memory and half a processor. |
+
+**See your account's daily limits:**
+
+```bash
+sudo sneechbot verify report
+```
+
+This also checks once more that your key may report. It sends one report for `127.0.0.2`, the test address AbuseIPDB provides; AbuseIPDB answers with a simulated limit, so nothing is published.
+
+---
+
+## 7. Open the dashboard
+
+The dashboard is open only to the server itself, so nobody on the internet can see it. To view it on your own computer, use an **SSH tunnel**. It forwards a port on your computer to the server, through your SSH login.
+
+**On your own computer**, open a new terminal (on Windows: PowerShell) and run the command that the installation showed at the end. It looks like this:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 <user>@<your-server-ip>
+```
+
+Leave that window open, and go to **http://127.0.0.1:8080** in your browser.
+
+**Check the Sources panel** on the overview page. Every source should be **OK**. If one is **Down**, its message says why. The most common one is *"the firewall blocks this port"*: open that decoy port in your firewall, for example with `sudo ufw allow 2222/tcp`.
+
+Events arrive within minutes to hours, depending on how busy your server is.
+
+**Check Recent successful logins** on the overview. It lists every address that logged in over SSH or to your mail server, and that sneechbot therefore trusts. (Addresses under `ignore:` in your settings aren't listed, such as the one you installed sneechbot from.) **An address you don't recognise means someone else logged in.**
+
+**A red "Possible break-in" warning** means an address logged in with a password right after it behaved like an attacker. Press **That was me** if it was you. If not, press **Not me** and follow the steps on the address's page, which are also in [troubleshooting.md](troubleshooting.md#someone-broke-in).
+
+**The dashboard has buttons for fixing things** without editing the config:
+- on an address's page, **Never report this address** (with an optional note) ignores it from then on, and **Stop ignoring this address** undoes that;
+- in the queue, **Send now** reports an address without waiting for it to go quiet, and **Cancel** drops its report;
+- the **Allowlist** page lists the trusted and ignored addresses, each with a **Remove** button, and can add an address by hand.
+
+These buttons are turned off when the dashboard is reachable from the internet without a login.
+
+**To open the dashboard from anywhere,** without an SSH tunnel, publish it through a Cloudflare Tunnel behind a login: see [cloudflare-tunnel.md](cloudflare-tunnel.md).
+
+---
+
+## 8. Dry run first, then go live
+
+**Leave it in dry run for a day or two,** and look at what it would report:
+- **The overview's queue** shows addresses waiting to be reported. A report waits until the address has been quiet for 6 hours, or at most 24 hours from its first activity.
+- **Reported IPs** lists finished dry-run reports. Click one to see the **exact comment** that would be sent to AbuseIPDB.
+- **Check the reports look right:** nothing of yours is in them, no address you know, no private names. An address that shouldn't be reported: open its page and click **Never report this address**. Private names in a report: add them under `redact` ([how](#the-usual-changes)), then run `sudo systemctl restart sneechbot`.
+
+**Go live** when you're happy. Open the config:
+
+```bash
+sudo nano /etc/sneechbot/config.yml
+```
+
+Change `dry_run: true` to `dry_run: false` under `abuseipdb:`, then restart:
+
+```bash
+sudo systemctl restart sneechbot
+```
+
+The dashboard's "Dry run" label disappears, and reports start going to AbuseIPDB. Each one links to the address's AbuseIPDB page.
+
+**If your account allows more than 1,000 reports a day** (shown by `sudo sneechbot verify report`), you can raise sneechbot's own limits: add `max_reports_per_day` and `max_checks_per_day` under `abuseipdb:`. sneechbot never goes past your account's real limit either way.
+
+---
+
+## 9. Everyday tasks
+
+**See what it's doing:**
+
+```bash
+sudo journalctl -u sneechbot -n 50
+```
+
+**Look up any address on AbuseIPDB.** This uses one lookup:
+
+```bash
+sudo sneechbot check <ip-address>
+```
+
+**Update to a newer version.** Run the [install command](#6-install-sneechbot) again. It keeps your settings and your history, restarts sneechbot, and tells you if your settings keep you from getting something new.
+
+**Add the API key or alerts later.** This asks for whatever is missing:
+
+```bash
+sudo sneechbot setup
+```
+
+**Change a setting.** Open the file, change it, save, and restart. [Appendix D](#appendix-d-change-settings-by-hand) shows the usual changes, and [configuration.md](configuration.md) explains every setting.
+
+```bash
+sudo nano /etc/sneechbot/config.yml
+```
+
+```bash
+sudo systemctl restart sneechbot
+```
+
+**Let the setup look at the server again,** for example after you installed fail2ban, a website or a mail server. This puts your old settings aside and asks everything again. Your API key, your alerts and the history stay. If you're live already, answer `n` when it offers a dry run:
+
+```bash
+sudo systemctl stop sneechbot
+```
+
+```bash
+sudo mv /etc/sneechbot/config.yml ~/sneechbot-config-old.yml
+```
+
+```bash
+sudo sneechbot setup
+```
+
+**Back up the history.** Stop sneechbot, copy the database, then start it again:
+
+```bash
+sudo systemctl stop sneechbot && sudo cp /var/lib/sneechbot/sneechbot.db ~/sneechbot-backup.db && sudo systemctl start sneechbot
+```
+
+**Uninstall:**
+
+```bash
+sudo systemctl disable --now sneechbot
+```
+
+```bash
+sudo rm -f /usr/local/bin/sneechbot /etc/systemd/system/sneechbot.service && sudo systemctl daemon-reload
+```
+
+If you use UFW, close the decoy ports again. The first command shows which ones are open, and the second closes them; use the same list of ports:
+
+```bash
+sudo ufw status | grep decoys
+```
+
+```bash
+sudo ufw delete allow 23,1433,2222,2323,3389,5555,8088/tcp
+```
+
+To also delete its settings and history:
+
+```bash
+sudo rm -rf /etc/sneechbot /var/lib/sneechbot
+```
+
+```bash
+sudo userdel sneechbot
+```
+
+---
+
+## Updating an older install
+
+**This is for you if you installed sneechbot before there was an install command,** with `make install` or Docker. Everything you have is kept: settings, history and queued reports.
+
+**With systemd,** run the [install command](#6-install-sneechbot). It updates the program, restarts it, and shows notes about the points below. **With Docker,** run this in the project folder, then change `config.yml` as described below:
+
+```bash
+git pull && docker compose up -d --build
+```
+
+What to look at:
+
+1. **Do you want to report?** A `config.yml` without a `dry_run` line used to report for real. Now it means a dry run. To report, this has to be in the file:
+
+   ```yaml
+   abuseipdb:
+     dry_run: false
+   ```
+
+2. **Three new decoys:** ports 23 (telnet), 1433 (SQL Server) and 3389 (Windows remote desktop). You don't get them automatically, because your `config.yml` has a list of its own. Under `honeypot:`, delete the line `ports:` and all entries below it, up to the comment `# When to report an address`. From then on, you also get the decoys that later versions add. If a real program uses one of the ports, leave it out with a line in the same place:
+
+   ```yaml
+       skip_ports: [3389]
+   ```
+
+   Then open the new ports in the firewall. `sudo sneechbot setup` does it for UFW. Or run this, without the ports you left out:
+
+   ```bash
+   sudo ufw allow 23,1433,2222,2323,3389,5555,8088/tcp comment 'sneechbot decoys'
+   ```
+
+3. **What your firewall blocks isn't reported any more,** because AbuseIPDB accepts only completed connections. The dashboard still shows it. You can delete `min_ports`, `window` and `categories` under `ufw:`; they do nothing now.
+
+4. **Alerts are new.** `sudo sneechbot setup` offers to set them up. For Docker, see [Appendix D](#alerts-on-your-phone).
+
+Restart sneechbot after changing `config.yml`: `sudo systemctl restart sneechbot`, or `docker compose restart` for Docker.
+
+---
+
+## Appendix A: Docker instead of systemd
+
+If Docker is already on your server, you can run sneechbot in a container instead of step 6. The guided setup doesn't cover this, so you fill in the settings yourself.
+
+**The differences:**
+- **The container can only read log files,** not the systemd journal. It needs `/var/log/auth.log` (and `/var/log/ufw.log` or `kern.log` for the firewall). If your server doesn't have them, install `rsyslog`, which creates them:
+  ```bash
+  sudo apt install -y rsyslog
+  ```
+- **The container uses host networking.** The honeypot then sees attackers' real addresses, UFW's rules apply as normal, and the dashboard is on the server's `127.0.0.1:8080`. Don't change it to published ports (`ports:`): Docker's own firewall rules bypass UFW for those.
+- **`/var/log` is mounted read-only, as a whole folder.** Mounting single files would break when logs are rotated.
+- **`/etc/localtime` is mounted too,** so that sneechbot reads the times in your logs in your server's time zone.
+
+**Install Docker** using Docker's official instructions for [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) or [Debian](https://docs.docker.com/engine/install/debian/), including the Compose plugin.
+
+**Set it up:**
+
+```bash
+git clone https://github.com/moyaicloud/sneechbot.git ~/sneechbot && cd ~/sneechbot
+```
+
+```bash
+cp config.example.yml config.yml && cp .env.example .env
+```
+
+1. Put your API key in `.env` (`nano .env`), after `ABUSEIPDB_API_KEY=`, with no spaces or quotes.
+2. Go through [Appendix D](#appendix-d-change-settings-by-hand) and change what applies to your server in `config.yml` (`nano config.yml`). If the server has no fail2ban or no UFW, set `enabled: false` there. Don't use `mode: journald`.
+3. Open the decoy ports in your firewall. With UFW:
+
+   ```bash
+   sudo ufw allow 23,1433,2222,2323,3389,5555,8088/tcp comment 'sneechbot decoys'
+   ```
+
+**Start it and check it:**
+
+```bash
+docker compose up -d --build
+```
+
+```bash
+docker compose logs -f
+```
+
+```bash
+docker compose exec sneechbot sneechbot verify report
+```
+
+**Then go on with [step 7](#7-open-the-dashboard).** Where the guide changes `/etc/sneechbot/config.yml` or `sneechbot.env`, change `config.yml` or `.env` in the project folder instead, then run `docker compose up -d` for `.env` or `docker compose restart` for `config.yml`. Commands such as `sudo sneechbot check` become `docker compose exec sneechbot sneechbot check`.
+
+**Two more notes:**
+- **Reading logs:** the container reads logs through group 4 (`adm`). That's right on Debian and Ubuntu; check with `stat -c '%g %n' /var/log/auth.log`.
+- **Updating:** run `git pull` and then `docker compose up -d --build`. Your `config.yml`, `.env` and data are kept.
+
+---
+
+## Appendix B: Other Linux distributions
+
+The guide was written for Ubuntu and Debian. On Rocky Linux, AlmaLinux, RHEL or Fedora, the main differences are below. These haven't been tested.
+
+| Topic | Difference |
+|---|---|
+| Packages | `sudo dnf install -y curl nano`. fail2ban comes from EPEL (`sudo dnf install -y epel-release && sudo dnf install -y fail2ban`). |
+| SSH log | Only root may read `/var/log/secure`, so the setup uses the systemd journal instead. You don't need to do anything. |
+| Firewall | These systems use `firewalld`, not UFW. The setup shows the commands that open the decoy ports. If you'd like to see blocked connections on the dashboard, run `sudo firewall-cmd --set-log-denied=all` before the setup. |
+| `sudo sneechbot` | It may say `command not found`, because `sudo` doesn't look in `/usr/local/bin` there. Use the whole path: `sudo /usr/local/bin/sneechbot`. |
+
+The install command needs systemd and an Intel/AMD (x86-64) or 64-bit ARM processor.
+
+---
+
+## Appendix C: Build it from source
+
+You need this only if you want to change the program, or if there's no download yet: until the first version is published, the install command stops with `error: 404`.
+
+### Install Go
+
+sneechbot is written in Go and needs **Go 1.26 or newer** to build. Distribution packages are usually older, so install the official release from go.dev. These commands pick the newest version and your server's processor type automatically:
 
 ```bash
 GOVER=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)
@@ -392,17 +678,17 @@ echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile && . ~/.profile
 go version
 ```
 
-### 7.2 Download the code
+(On Rocky, Alma, RHEL and Fedora, set `ARCH` by hand: `ARCH=amd64`, or `ARCH=arm64` if `uname -m` says `aarch64`.)
+
+### Build and install
 
 ```bash
-git clone https://github.com/moyaicloud/sneechbot.git ~/sneechbot
+sudo apt install -y git make
 ```
 
 ```bash
-cd ~/sneechbot
+git clone https://github.com/moyaicloud/sneechbot.git ~/sneechbot && cd ~/sneechbot
 ```
-
-### 7.3 Build and install
 
 **Build it as your normal user, not with `sudo`**, because `sudo` doesn't see Go:
 
@@ -412,190 +698,74 @@ make build
 
 If Docker is installed and you'd rather not install Go, `make binary-via-docker` builds the same program inside Docker instead.
 
-**Install it.** This copies the program to `/usr/local/bin/sneechbot`, creates a `sneechbot` system user, installs the systemd service, and creates `/etc/sneechbot/config.yml` and `/etc/sneechbot/sneechbot.env`:
+**Install it.** This starts the same guided setup as the install command, so go on with [step 6](#6-install-sneechbot) from "First, it shows what it found":
 
 ```bash
 sudo make install
 ```
 
-The service runs as the unprivileged `sneechbot` user, inside a locked-down sandbox, limited to 256 MB of memory and half a CPU. It can read the logs through the `adm` group, and the journal through the `systemd-journal` group.
+**To update,** do the same again:
+
+```bash
+cd ~/sneechbot && git pull && make build && sudo make install
+```
 
 ---
 
-## 8. Configure sneechbot
+## Appendix D: Change settings by hand
 
 Two files hold the settings:
-- **`/etc/sneechbot/sneechbot.env`:** secrets (the API key, a dashboard password). Only root can read it.
-- **`/etc/sneechbot/config.yml`:** everything else. Every option is explained in its comments and in [configuration.md](configuration.md).
+- **`/etc/sneechbot/config.yml`:** everything but the secrets. The setup writes only what fits your server; whatever isn't in the file has its default. [configuration.md](configuration.md) explains every setting.
+- **`/etc/sneechbot/sneechbot.env`:** the secrets, such as the API key. Only root can read it.
 
-### 8.1 The API key
-
-```bash
-sudo nano /etc/sneechbot/sneechbot.env
-```
-
-Put your key from step 4 after the `=`, with no spaces or quotes, then save and quit:
-
-```
-ABUSEIPDB_API_KEY=<your-api-key>
-```
-
-### 8.2 The settings
+(With Docker, they're `config.yml` and `.env` in the project folder.)
 
 ```bash
 sudo nano /etc/sneechbot/config.yml
 ```
 
-> **YAML rules:** indentation matters and must use **spaces, never tabs**. Keep each line at the same indentation as the line it replaces.
+> **YAML rules:** indentation matters and must use **spaces, never tabs**. A name such as `sources:` or `ssh:` may appear only once in the same place: if it's there already, change what is below it instead of adding it again.
 
-Go through these, using your notes:
+After a change, check the file. If something is wrong, this names the setting and the problem:
 
-**a) Keep `dry_run: true` for now.** In a dry run, sneechbot detects and records everything but sends nothing; you'll switch it off in step 12.
+```bash
+sudo sneechbot verify
+```
 
-**b) Never report yourself.** sneechbot already trusts every address that logs in successfully over SSH (or to your mail server), so mistyping your own password a few times never gets you reported. Still, under `ignore`, add your home IP, office or VPN ranges, and any monitoring service that connects to your server:
+Then restart sneechbot, so that it uses the new settings:
+
+```bash
+sudo systemctl restart sneechbot
+```
+
+### The usual changes
+
+| You want to … | Set this in `config.yml` | More |
+|---|---|---|
+| send reports, or stop sending them | under `abuseipdb:`, `dry_run: false` or `dry_run: true` | [Step 8](#8-dry-run-first-then-go-live) |
+| never report certain addresses, such as your office, your VPN or a monitoring service | under `ignore:`, one line for each: `- 198.51.100.7` | [Never reported](configuration.md#addresses-that-are-never-reported) |
+| keep something out of every report: your domains, or the server's public address if `ip -br addr` doesn't show it | under `abuseipdb:`, `redact: [example.com, 203.0.113.10]` | [Reporting](configuration.md#reporting-to-abuseipdb) |
+| read SSH logins although there's no `/var/log/auth.log` | under `sources:` → `ssh:`, `mode: journald` | [SSH](configuration.md#ssh) |
+| include fail2ban's bans | under `sources:` → `fail2ban:`, `enabled: true` | [fail2ban](configuration.md#fail2ban) |
+| see what your firewall blocks | under `sources:` → `ufw:`, `enabled: true`. Without `/var/log/ufw.log`, also `mode: journald`. With the log rule from [4.3](#43-plain-nftables-or-iptables), also `log_prefixes: ["FW-DROP:"]`. | [Firewall](configuration.md#firewall-ufw-iptables-nftables) |
+| watch your website | under `sources:` → `webserver:`, `enabled: true` and `paths: [/var/log/nginx/*access.log]` (Apache: `/var/log/apache2/*access.log`) | [Web server](configuration.md#web-server-nginx-apache) |
+| watch your mail server (Postfix, Dovecot) | under `sources:` → `mail:`, `enabled: true`. Without `/var/log/mail.log`, also `mode: journald`. | [Mail server](configuration.md#mail-server-postfix-dovecot) |
+| leave out decoys whose ports a real program needs | under `sources:` → `honeypot:`, `skip_ports: [2222, 3389]` | [Honeypot](configuration.md#honeypot) |
+
+For example, a website and two decoys less look like this:
 
 ```yaml
-ignore:
-  - <your-home-ip>
+sources:
+  webserver:
+    enabled: true
+    paths: [/var/log/nginx/*access.log]
+  honeypot:
+    skip_ports: [2222, 3389]
 ```
 
-**c) Keep private names out of reports.** sneechbot already hides your server's hostname and its network addresses. If `ip -br addr` doesn't show the public IP you use to reach the server (as on AWS, Google Cloud, Azure and Oracle, which put servers behind NAT), add the public IP, plus any domain names, under `abuseipdb.redact`:
+### Alerts on your phone
 
-```yaml
-  redact:
-    - <your-public-ip>
-    - example.com
-```
-
-**d) SSH: file or journal,** from step 3:
-- **auth.log: yes:** leave it as it is (`mode: file`).
-- **auth.log: no:** under `sources:` → `ssh:`, change `mode: file` to `mode: journald`.
-
-**e) Firewall,** from step 5. These settings are under `sources:` → `ufw:`:
-
-| Your setup | What to set under `ufw:` |
-|---|---|
-| UFW, and `ufw.log: yes` | Nothing: the defaults read `/var/log/ufw.log`. |
-| UFW, and `ufw.log: no` | `mode: journald` |
-| nftables/iptables, and `/var/log/kern.log` exists | `path: /var/log/kern.log`, and `log_prefixes: ["[UFW BLOCK]", "FW-DROP:"]` |
-| nftables/iptables, no `kern.log` | `mode: journald`, and `log_prefixes: ["[UFW BLOCK]", "FW-DROP:"]` |
-| No firewall | `enabled: false` |
-
-**f) fail2ban:** if you installed it in step 6, leave `fail2ban:` as it is. Otherwise set `enabled: false` under it.
-
-**g) Decoy ports:** if a real service on your server uses one of the decoy ports (step 2), delete that entry under `honeypot:` → `ports:`. An entry starts at its `- port:` line and ends before the next one. Otherwise the decoy can take the port before the real service starts.
-
-**h) Your website,** if the server runs nginx or Apache. Skip this if it doesn't. sneechbot then reports exploit attempts (such as Log4Shell or injected commands) and bots probing for files like `/.env` or `/.git/config`. Ordinary 404s, old links and odd searches don't count. Find your access logs:
-
-```bash
-ls -l /var/log/nginx/ /var/log/apache2/
-```
-
-Under `sources:` → `webserver:`, set `enabled: true`, and set `paths` to your access logs:
-
-| Your web server | `paths:` |
-|---|---|
-| nginx, one `access.log` | `[/var/log/nginx/access.log]` (the default) |
-| Apache, one `access.log` | `[/var/log/apache2/access.log]` |
-| One log per site, such as `example.com.access.log` | a pattern: `[/var/log/nginx/*access.log]` |
-
-With a pattern, sneechbot also picks up the log of a site you add later, within a minute. It reads the default log format of both servers (`combined`). A custom `log_format` must start the same way: address, two fields, `[time]`, `"request"`, status.
-
-- **If the site is behind Cloudflare** (an orange cloud in Cloudflare's DNS settings, or a Cloudflare Tunnel), the log shows Cloudflare's addresses or `127.0.0.1` instead of your visitors'. sneechbot skips those requests and says so on the dashboard. Make your web server log the real addresses with nginx's `real_ip` or Apache's `mod_remoteip`, as in Cloudflare's guide [Restoring original visitor IPs](https://developers.cloudflare.com/support/troubleshooting/restoring-visitor-ips/restoring-original-visitor-ips/). Through a Cloudflare Tunnel, trust `127.0.0.1` instead of Cloudflare's ranges.
-- **If your site uses a path sneechbot considers sensitive**, such as `/wp-login.php` on WordPress or `/phpmyadmin`, and your visitors can get errors there, add it under `ignore_paths:`, for example `ignore_paths: [/wp-login.php]`.
-
-**i) Your mail server,** if the server runs Postfix or Dovecot to receive mail. Skip this if it doesn't. sneechbot then reports password guessing on SMTP, IMAP and POP3, and trusts addresses whose users log in. Check where the mail log is:
-
-```bash
-ls -l /var/log/mail.log
-```
-
-Under `sources:` → `mail:`, set `enabled: true`. If the file doesn't exist, also change `mode: file` to `mode: journald`.
-
-Save and quit.
-
-### 8.3 Check the configuration
-
-`verify` checks the settings and that your API key works. It uses one lookup. With `report` added, it also checks that the key may report. It does that by sending one report for `127.0.0.2`, the test address AbuseIPDB provides; AbuseIPDB answers with a simulated limit, so nothing is published. It also prints your account's real daily limits.
-
-```bash
-sudo sneechbot verify report
-```
-
-You should see `config: OK`, `api: key accepted`, `report: OK, the key can report…` and your quotas. If `config` shows an error, it names the setting and the problem: fix it with `nano` and run `verify` again.
-
----
-
-## 9. Start it and check it
-
-**Start sneechbot,** and have it start again after every reboot:
-
-```bash
-sudo systemctl enable --now sneechbot
-```
-
-**Check it's running.** Look for `active (running)`:
-
-```bash
-systemctl status sneechbot
-```
-
-**Read its log.** Press **Ctrl+C** to stop following:
-
-```bash
-sudo journalctl -u sneechbot -f
-```
-
-A healthy start looks like this:
-- `honeypot listening` once for each decoy port;
-- `sneechbot started` with `mode="dry run (nothing is sent to AbuseIPDB)"`;
-- `dashboard listening` with `addr=http://127.0.0.1:8080`.
-
-An `ERROR` or `WARN` line says what's wrong. [troubleshooting.md](troubleshooting.md) lists the usual ones.
-
----
-
-## 10. Open the dashboard
-
-The dashboard listens only on the server itself (`127.0.0.1:8080`), so nobody on the internet can open it. To view it from your own computer, use an **SSH tunnel**. It forwards a port on your computer to the server, through your SSH login.
-
-**On your own computer**, in a new terminal (on Windows: PowerShell):
-
-```bash
-ssh -L 8080:127.0.0.1:8080 <user>@<your-server-ip>
-```
-
-Keep that window open, then open **http://127.0.0.1:8080** in your browser.
-
-**Check the Sources panel** on the overview page. Every source should be **OK**:
-- `ssh`, `fail2ban`, `ufw`;
-- `web` and `mail`, if you turned them on;
-- the honeypot, plus each decoy port, such as `honeypot:2222` and `honeypot:8088`.
-
-If one is **Down**, its message says why. The most common one is *"the firewall blocks this port"*: open that decoy port in your firewall (step 5).
-
-Events arrive within minutes to hours, depending on how busy your server is.
-
-**Check Recent successful logins** on the overview. It lists every address that logged in over SSH or to your mail server, and that sneechbot therefore trusts. Your own address should be there, from the SSH session you're using. **An address you don't recognise means someone else logged in.**
-
-**A red "Possible break-in" warning** means an address logged in with a password right after it behaved like an attacker. Press **That was me** if it was you. If not, press **Not me** and follow the steps on the address's page, which are also in [troubleshooting.md](troubleshooting.md#someone-broke-in).
-
-**The dashboard has buttons for fixing things** without editing the config:
-- on an address's page, **Never report this address** (with an optional note) ignores it from then on, and **Stop ignoring this address** undoes that;
-- in the queue, **Send now** reports an address without waiting for it to go quiet, and **Cancel** drops its report;
-- the **Allowlist** page lists the trusted and ignored addresses, each with a **Remove** button, and can add an address by hand.
-
-These buttons are turned off when the dashboard is reachable from the internet without a login.
-
-**To open the dashboard from anywhere,** without an SSH tunnel, publish it through a Cloudflare Tunnel behind a login: see [cloudflare-tunnel.md](cloudflare-tunnel.md).
-
----
-
-## 11. Get alerts on your phone
-
-This step is optional, but worth it: sneechbot then writes to you when an attacker may have got in, when something stops working, and once a day with a short summary. Without it, you only find out when you open the dashboard.
-
-Pick **one** of these. ntfy is the quickest if you use neither Discord nor Telegram.
+The easiest way is `sudo sneechbot setup`, which asks for them if they're off. By hand, or with Docker, pick **one** of these:
 
 <details>
 <summary><b>Discord</b></summary>
@@ -683,13 +853,13 @@ If you run an ntfy server of your own, use its address instead of `https://ntfy.
 sudo sneechbot verify notify
 ```
 
-If nothing arrives, it says why; [troubleshooting.md](troubleshooting.md#alerts-dont-arrive) has the fixes. Once it works, restart sneechbot so that it uses the new settings:
+If nothing arrives, it says why; [troubleshooting.md](troubleshooting.md#alerts-dont-arrive) has the fixes. Once it works, restart sneechbot:
 
 ```bash
 sudo systemctl restart sneechbot
 ```
 
-The daily summary comes at 08:00 in your server's time zone, which is often UTC. `verify notify` shows the server's time. To choose another time, or other messages, change the `notify:` section of `/etc/sneechbot/config.yml` (if it has none, add one), and restart sneechbot. For example:
+The daily summary comes at 08:00 in your server's time zone, which is often UTC. `verify notify` shows the server's time. To choose another time, or other messages, change `config.yml`:
 
 ```yaml
 notify:
@@ -698,156 +868,6 @@ notify:
 ```
 
 [Configuration](configuration.md#alerts) lists all settings.
-
----
-
-## 12. Dry run first, then go live
-
-**Leave it in dry run for a day or two,** and look at what it would report:
-- **The overview's queue** shows addresses waiting to be reported. A report waits until the address has been quiet for 6 hours, or at most 24 hours from its first activity.
-- **Reported IPs** lists finished dry-run reports. Click one to see the **exact comment** that would be sent to AbuseIPDB.
-- **Check the reports look right:** nothing of yours is in them, no address you know, no private names. An address that shouldn't be reported: open its page and click **Never report this address**. Private names in a report: add them under `redact`, then run `sudo systemctl restart sneechbot`.
-
-**Go live** when you're happy. Open the config:
-
-```bash
-sudo nano /etc/sneechbot/config.yml
-```
-
-Change `dry_run: true` to `dry_run: false` under `abuseipdb:`, then restart:
-
-```bash
-sudo systemctl restart sneechbot
-```
-
-The dashboard's "Dry run" label disappears, and reports start going to AbuseIPDB. Each one links to the address's AbuseIPDB page.
-
-**If your account allows more than 1,000 reports a day** (shown by `sudo sneechbot verify report`), you can raise `max_reports_per_day` and `max_checks_per_day` in the config. sneechbot never goes past your account's real limit either way.
-
----
-
-## 13. Everyday tasks
-
-**See what it's doing:**
-
-```bash
-sudo journalctl -u sneechbot -n 50
-```
-
-**Restart it** after changing the config:
-
-```bash
-sudo systemctl restart sneechbot
-```
-
-**Look up any address on AbuseIPDB.** This uses one lookup:
-
-```bash
-sudo sneechbot check <ip-address>
-```
-
-**Update to a newer version.** `make install` keeps your config, your env file and the database, and restarts the running bot:
-
-```bash
-cd ~/sneechbot && git pull
-```
-
-```bash
-make build
-```
-
-```bash
-sudo make install
-```
-
-**Back up the database.** It holds the event and report history. Stop the bot, copy the file, then start it again:
-
-```bash
-sudo systemctl stop sneechbot && sudo cp /var/lib/sneechbot/sneechbot.db ~/sneechbot-backup.db && sudo systemctl start sneechbot
-```
-
-**Uninstall:**
-
-```bash
-sudo systemctl disable --now sneechbot
-```
-
-```bash
-sudo rm -f /usr/local/bin/sneechbot /etc/systemd/system/sneechbot.service && sudo systemctl daemon-reload
-```
-
-To also delete its settings and history, remove `/etc/sneechbot` and `/var/lib/sneechbot`:
-
-```bash
-sudo rm -rf /etc/sneechbot /var/lib/sneechbot
-```
-
-```bash
-sudo userdel sneechbot
-```
-
----
-
-## Appendix A: Docker instead of systemd
-
-If Docker is already on your server, you can run sneechbot in a container instead of steps 7–9.
-
-**The differences:**
-- **No Go or `make install` needed:** Docker builds the program.
-- **The container can only read log files,** not the systemd journal. It needs `/var/log/auth.log` (and `/var/log/ufw.log` or `kern.log` for the firewall). If step 3 or 5 found no such files, install `rsyslog`, which creates them:
-  ```bash
-  sudo apt install -y rsyslog
-  ```
-- **The container uses host networking.** The honeypot then sees attackers' real addresses, UFW's rules apply as normal, and the dashboard is on the server's `127.0.0.1:8080`. Don't change it to published ports (`ports:`): Docker's own firewall rules bypass UFW for those.
-- **`/var/log` is mounted read-only, as a whole folder.** Mounting single files would break when logs are rotated.
-- **`/etc/localtime` is mounted too,** so that sneechbot reads the times in your logs in your server's time zone.
-
-**Install Docker** using Docker's official instructions for [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) or [Debian](https://docs.docker.com/engine/install/debian/), including the Compose plugin.
-
-**Set it up:**
-
-```bash
-git clone https://github.com/moyaicloud/sneechbot.git ~/sneechbot && cd ~/sneechbot
-```
-
-```bash
-cp config.example.yml config.yml && cp .env.example .env
-```
-
-1. Put your key in `.env` (`nano .env`).
-2. Make the step 8.2 changes in `config.yml` (`nano config.yml`), except `mode: journald`, which a container can't use.
-
-**Start it and check it:**
-
-```bash
-docker compose up -d --build
-```
-
-```bash
-docker compose logs -f
-```
-
-```bash
-docker compose exec sneechbot sneechbot verify report
-```
-
-**Two more notes:**
-- **Reading logs:** the container reads logs through group 4 (`adm`). That's right on Debian and Ubuntu; check with `stat -c '%g %n' /var/log/auth.log`.
-- **Updating:** run `git pull` and then `docker compose up -d --build`. Your `config.yml`, `.env` and data are kept.
-
----
-
-## Appendix B: Other Linux distributions
-
-The guide was written for Ubuntu and Debian. On Rocky Linux, AlmaLinux, RHEL or Fedora, the main differences are below. These haven't been tested.
-
-| Topic | Difference |
-|---|---|
-| Packages | `sudo dnf install -y git make curl`. fail2ban comes from EPEL (`sudo dnf install -y epel-release && sudo dnf install -y fail2ban`). |
-| Go | Set `ARCH` by hand: `amd64` for `x86_64`, `arm64` for `aarch64` (see `uname -m`). |
-| SSH log | `/var/log/secure`, readable only by root. Use `mode: journald` under `ssh:`. |
-| Firewall | These systems use `firewalld`, not UFW. It can log denied packets (`sudo firewall-cmd --set-log-denied=all`). Find the prefix it writes with `sudo journalctl -k \| grep -i reject \| tail`, add it to `log_prefixes`, and use `mode: journald`. |
-| `make install` | It uses `useradd` and systemd and works the same way. The unit's `adm` group may not exist: if the service fails with a group error, remove `adm` from `SupplementaryGroups=` in `/etc/systemd/system/sneechbot.service`, then run `sudo systemctl daemon-reload`. |
 
 ---
 

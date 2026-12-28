@@ -30,6 +30,7 @@ sneechbot watches your server for attacks, such as SSH brute force, port scans, 
   - it never reports private or ignored addresses.
 - **Writes to you** on Discord, Telegram or ntfy: about a possible break-in, about anything that stopped working, and once a day with a summary.
 - **A dashboard:** charts, source health, the queue, top countries and networks, and every report with its exact comment. Buttons ignore an address, or send or cancel a queued report. It's private by default.
+- **Easy to install:** one command finds your logs, asks a few questions and starts it.
 - **Light:** a single Go binary using about 20–40 MB of RAM. Runs with systemd or Docker.
 
 ## What it reports
@@ -61,46 +62,20 @@ fake login prompt; login attempt on 2323/telnet: "root\r\nxc3511\r\n"; sent on 2
 
 ## Getting started
 
-**New to this, or setting up a fresh server?** Follow the **[step-by-step setup guide](docs/SETUP.md)**. It covers everything:
-- preparing the server, and getting an AbuseIPDB key;
-- the firewall (UFW, nftables, iptables, or none);
-- fail2ban;
-- installing, configuring and checking sneechbot;
-- opening the dashboard, getting alerts on your phone, and going live.
+You need a free [AbuseIPDB API key](https://www.abuseipdb.com/account/api) and a server with systemd, such as Ubuntu or Debian. This command installs sneechbot:
 
-**Done this before?** Here's the short version. You need an [AbuseIPDB API key](https://www.abuseipdb.com/account/api), and the bot starts in dry-run mode, so nothing is sent until you turn it off.
+```bash
+curl -fsSL https://github.com/moyaicloud/sneechbot/releases/latest/download/install.sh | sudo sh
+```
+
+It shows what it found on your server, asks a few questions, and starts sneechbot as a service. It begins with a dry run: nothing is sent to AbuseIPDB until you turn that off.
+
+- **New to this, or setting up a fresh server?** The **[step-by-step setup guide](docs/SETUP.md)** also covers the firewall, fail2ban, opening the dashboard and going live.
+- **Do you have an older sneechbot?** [What to look at when updating](docs/SETUP.md#updating-an-older-install).
+- **Would you rather build it yourself?** [Build it from source](docs/SETUP.md#appendix-c-build-it-from-source).
 
 <details>
-<summary><b>systemd</b> (needs <a href="docs/SETUP.md#71-install-go">Go 1.26+</a>, <code>make</code> and <code>git</code>)</summary>
-
-```bash
-git clone https://github.com/moyaicloud/sneechbot.git && cd sneechbot
-```
-
-```bash
-make build
-```
-
-```bash
-sudo make install
-```
-
-1. Put `ABUSEIPDB_API_KEY=…` in `/etc/sneechbot/sneechbot.env`.
-2. Review `/etc/sneechbot/config.yml`. On servers without `/var/log/auth.log`, set `sources.ssh.mode: journald`. If the server runs a website or a mail server, turn on `sources.webserver` or `sources.mail`.
-3. Then:
-
-```bash
-sudo sneechbot verify report
-```
-
-```bash
-sudo systemctl enable --now sneechbot
-```
-
-</details>
-
-<details>
-<summary><b>Docker Compose</b></summary>
+<summary><b>With Docker Compose instead</b></summary>
 
 ```bash
 git clone https://github.com/moyaicloud/sneechbot.git && cd sneechbot
@@ -124,7 +99,7 @@ The container reads log files only (not the journal), and uses host networking. 
 
 </details>
 
-When the reports in the dashboard look right, set `abuseipdb.dry_run: false` and restart.
+When the reports in the dashboard look right, change `dry_run` to `false` in `/etc/sneechbot/config.yml` and run `sudo systemctl restart sneechbot`.
 
 ## Commands
 
@@ -176,18 +151,13 @@ It shows:
 | [Troubleshooting](docs/troubleshooting.md) | Problems and fixes. |
 | [Cloudflare Tunnel](docs/cloudflare-tunnel.md) | Opening the dashboard from anywhere, behind a Cloudflare Access login. |
 | [Roadmap](docs/roadmap.md) | Planned: feeds for other tools. |
+| [Publishing a version](docs/releasing.md) | For the owner of this repository: how a new version gets to everyone. |
 
 ## Updating
 
-`make install` keeps your config, env file and database, and restarts the running bot.
+Run the [install command](#getting-started) again. It keeps your settings and your history, restarts sneechbot, and tells you if your settings keep you from getting something new.
 
-**systemd:**
-
-```bash
-git pull && make build && sudo make install
-```
-
-**Docker:**
+With Docker:
 
 ```bash
 git pull && docker compose up -d --build
@@ -216,6 +186,8 @@ make build && ./bin/sneechbot -config config.example.yml verify
 | `internal/store` | SQLite storage. |
 | `internal/notify` | Messages to Discord, Telegram and ntfy. |
 | `internal/setup` | The guided setup: finds the logs, asks, installs the service. |
+| `install.sh` | Downloads the program from the newest release, checks it, and starts the setup. |
+| `deploy` | The systemd service. |
 | `internal/web` | The dashboard: server-rendered HTML and SVG charts, with no JavaScript framework and a strict Content-Security-Policy. |
 
 To try changes without an API key, keep `dry_run: true`. For local experiments, `testing.allow_private_ips: true` also reports connections from localhost; it's refused unless `dry_run` is on.

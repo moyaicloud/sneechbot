@@ -688,7 +688,7 @@ func (s *Server) ip(w http.ResponseWriter, r *http.Request) {
 
 // topWebPaths counts the sensitive paths web scanners probed.
 func (s *Server) topWebPaths(ctx context.Context, since time.Time, limit int) ([]store.NamedCount, error) {
-	details, err := s.d.Store.Details(ctx, event.SourceWeb, event.KindProbe, since, 20000)
+	details, err := s.d.Store.WebProbes(ctx, since, 20000)
 	if err != nil {
 		return nil, err
 	}

@@ -170,6 +170,13 @@ var migrations = []string{
 	INSERT OR IGNORE INTO logins(ip, source, first_at, last_at)
 		SELECT ip, substr(reason, 7), created_at, updated_at FROM allowlist WHERE reason LIKE 'login:%'
 		UNION ALL SELECT ip, source, MIN(first_at), MAX(last_at) FROM break_ins GROUP BY ip;`,
+
+	// 7: small indexes for the dashboard's top lists (see topUsernames), so
+	// that each one reads only the events it counts.
+	`CREATE INDEX events_username ON events(ts, username) WHERE username != '';
+	CREATE INDEX events_port ON events(source, ts, port) WHERE port > 0;
+	CREATE INDEX events_jail ON events(ts, detail) WHERE source = 'fail2ban';
+	CREATE INDEX events_probe ON events(ts) WHERE source = 'web' AND kind = 'probe';`,
 }
 
 // Store wraps the SQLite database.
@@ -198,6 +205,10 @@ func Open(path string) (*Store, error) {
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	s := &Store{db: db}
+	// SQLite sorts large amounts in temporary files. Next to the database it
+	// can always write; the container's file system is read-only elsewhere.
+	// This holds for all connections. If it fails, SQLite uses /tmp.
+	_, _ = db.Exec(`PRAGMA temp_store_directory = '` + strings.ReplaceAll(filepath.Dir(path), "'", "''") + `'`)
 	if err := s.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, err

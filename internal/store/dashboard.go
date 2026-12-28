@@ -53,15 +53,10 @@ func (s *Store) Overview(ctx context.Context, now time.Time) (*Overview, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*), COUNT(DISTINCT ip) FROM events WHERE ts >= ?`, d1).
-		Scan(&o.Events24h, &o.IPsSeen24h); err != nil {
-		return nil, err
-	}
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM (SELECT DISTINCT ip FROM events WHERE ts >= ?) e
-		 WHERE NOT EXISTS (SELECT 1 FROM reports r WHERE r.ip = e.ip AND r.status IN ('pending','sent','dry_run'))`, d1).
-		Scan(&o.UnreportedIPs24h); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(n), 0), COUNT(*), COALESCE(SUM(NOT EXISTS (
+		  SELECT 1 FROM reports r WHERE r.ip = e.ip AND r.status IN ('pending','sent','dry_run'))), 0)
+		FROM (SELECT ip, COUNT(*) AS n FROM events WHERE ts >= ? GROUP BY ip) e`, d1).
+		Scan(&o.Events24h, &o.IPsSeen24h, &o.UnreportedIPs24h); err != nil {
 		return nil, err
 	}
 	var avg sql.NullFloat64
@@ -184,17 +179,28 @@ func (s *Store) TopInfo(ctx context.Context, column string, since time.Time, lim
 		 GROUP BY i.`+column+` ORDER BY n DESC, i.`+column+` LIMIT ?`, unix(since), limit)
 }
 
+// The top lists. Each query has its own index (migration 7), which holds only
+// the events with the same condition; without it, SQLite reads all events.
+const (
+	topUsernames = `SELECT username, COUNT(*) AS n FROM events WHERE username != '' AND ts >= ?
+		GROUP BY username ORDER BY n DESC, username LIMIT ?`
+	topPorts = `SELECT CAST(port AS TEXT), COUNT(*) AS n FROM events WHERE source = ? AND ts >= ? AND port > 0
+		GROUP BY port ORDER BY n DESC LIMIT ?`
+	topJails = `SELECT detail, COUNT(*) AS n FROM events WHERE source = 'fail2ban' AND ts >= ?
+		GROUP BY detail ORDER BY n DESC LIMIT ?`
+	webProbes = `SELECT detail FROM events WHERE source = 'web' AND kind = 'probe' AND ts >= ?
+		ORDER BY ts DESC LIMIT ?`
+)
+
 // TopHoneypotPorts counts honeypot connections per port since t.
 func (s *Store) TopHoneypotPorts(ctx context.Context, since time.Time, limit int) ([]NamedCount, error) {
 	return s.TopPorts(ctx, "honeypot", since, limit)
 }
 
-// Details returns the details of recent events of one source and kind,
-// newest first, for counts the database can't do itself (web paths).
-func (s *Store) Details(ctx context.Context, source, kind string, since time.Time, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT detail FROM events WHERE source = ? AND kind = ? AND ts >= ? ORDER BY ts DESC LIMIT ?`,
-		source, kind, unix(since), limit)
+// WebProbes returns the details of recent probes in the web server's logs,
+// newest first. Their paths can't be counted by the database.
+func (s *Store) WebProbes(ctx context.Context, since time.Time, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, webProbes, unix(since), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -212,23 +218,17 @@ func (s *Store) Details(ctx context.Context, source, kind string, since time.Tim
 
 // TopPorts counts events from source per destination port.
 func (s *Store) TopPorts(ctx context.Context, source string, since time.Time, limit int) ([]NamedCount, error) {
-	return s.namedCounts(ctx,
-		`SELECT CAST(port AS TEXT), COUNT(*) AS n FROM events WHERE source = ? AND ts >= ? AND port > 0
-		 GROUP BY port ORDER BY n DESC LIMIT ?`, source, unix(since), limit)
+	return s.namedCounts(ctx, topPorts, source, unix(since), limit)
 }
 
 // TopJails counts fail2ban bans per jail since t.
 func (s *Store) TopJails(ctx context.Context, since time.Time, limit int) ([]NamedCount, error) {
-	return s.namedCounts(ctx,
-		`SELECT detail, COUNT(*) AS n FROM events WHERE source = 'fail2ban' AND ts >= ?
-		 GROUP BY detail ORDER BY n DESC LIMIT ?`, unix(since), limit)
+	return s.namedCounts(ctx, topJails, unix(since), limit)
 }
 
 // TopUsernames counts non-existent usernames tried over SSH since t.
 func (s *Store) TopUsernames(ctx context.Context, since time.Time, limit int) ([]NamedCount, error) {
-	return s.namedCounts(ctx,
-		`SELECT username, COUNT(*) AS n FROM events WHERE kind = 'invalid_user' AND username != '' AND ts >= ?
-		 GROUP BY username ORDER BY n DESC, username LIMIT ?`, unix(since), limit)
+	return s.namedCounts(ctx, topUsernames, unix(since), limit)
 }
 
 // ReportView is a report joined with its cached enrichment.

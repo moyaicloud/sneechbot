@@ -273,3 +273,40 @@ func TestPruneSourceEvents(t *testing.T) {
 		t.Fatalf("other sources pruned: %d left", len(evs))
 	}
 }
+
+// With a million events the overview took over a second, because every top
+// list read all of them.
+func TestTopListsUseTheirIndex(t *testing.T) {
+	s := open(t)
+	for index, q := range map[string]struct {
+		query string
+		args  []any
+	}{
+		"events_username": {topUsernames, []any{unix(now), 8}},
+		"events_port":     {topPorts, []any{"ufw", unix(now), 8}},
+		"events_jail":     {topJails, []any{unix(now), 8}},
+		"events_probe":    {webProbes, []any{unix(now), 8}},
+	} {
+		var id, parent, unused int
+		var plan string
+		err := s.db.QueryRowContext(t.Context(), "EXPLAIN QUERY PLAN "+q.query, q.args...).Scan(&id, &parent, &unused, &plan)
+		if err != nil || !strings.Contains(plan, "INDEX "+index+" ") {
+			t.Errorf("%s isn't used: %q, %v", index, plan, err)
+		}
+	}
+}
+
+// In the container only the database's own folder is writable, so SQLite's
+// temporary files have to go there. Any folder name must work.
+func TestTemporaryFilesNextToDatabase(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's a folder")
+	s, err := Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var got string
+	if err := s.db.QueryRowContext(t.Context(), `PRAGMA temp_store_directory`).Scan(&got); err != nil || got != dir {
+		t.Errorf("temporary files go to %q (%v), want %q", got, err, dir)
+	}
+}

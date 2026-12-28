@@ -18,47 +18,66 @@ import (
 	"github.com/moyaicloud/sneechbot/internal/event"
 )
 
-// fakeJournal is a stand-in for journalctl. It prints the entries it is
-// given, notes how it was called, and refuses the cursor "bad".
+// fakeJournal is a stand-in for journalctl. It has old entries, and new ones
+// that come while it is followed. It notes how it was called, and refuses the
+// cursor "bad".
 type fakeJournal struct{ dir string }
 
 func newFakeJournal(t *testing.T) fakeJournal {
 	t.Helper()
 	j := fakeJournal{t.TempDir()}
-	script := "#!/bin/sh\necho \"$*\" >> " + j.dir + "/calls\n" +
-		"case \"$*\" in *after-cursor=bad*) echo 'Failed to seek to cursor: Invalid argument' >&2; exit 1;; esac\n" +
-		"cat " + j.dir + "/entries\nexec sleep 30\n"
+	script := "#!/bin/sh\ncd " + j.dir + "\necho \"$*\" >> calls\ncase \"$*\" in\n" +
+		"*--lines=1*) tail -n 1 old;;\n" +
+		"*after-cursor=bad*) echo 'Failed to seek to cursor: Invalid argument' >&2; exit 1;;\n" +
+		"*--follow*) cat new; exec sleep 30;;\n*) grep sshd old;;\nesac\n"
 	if err := os.WriteFile(j.bin(), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	j.set(t, "old", "boot1", time.Unix(500, 0), "systemd", "Started.")
 	return j
 }
 
 func (j fakeJournal) bin() string { return filepath.Join(j.dir, "journalctl") }
 
-// set decides what the next call prints. msg is a string, or a list of
+// set fills the list "old" or "new". A message is a string, or a list of
 // bytes as journalctl prints text that isn't valid UTF-8.
-func (j fakeJournal) set(t *testing.T, at time.Time, program string, msgs ...any) {
+func (j fakeJournal) set(t *testing.T, list, boot string, at time.Time, program string, msgs ...any) {
+	t.Helper()
+	_ = os.Remove(filepath.Join(j.dir, list))
+	j.add(t, list, boot, at, program, msgs...)
+}
+
+func (j fakeJournal) add(t *testing.T, list, boot string, at time.Time, program string, msgs ...any) {
 	t.Helper()
 	var b strings.Builder
 	for i, m := range msgs {
-		line, err := json.Marshal(map[string]any{"__CURSOR": fmt.Sprintf("c%d-%d", at.Unix(), i),
+		line, err := json.Marshal(map[string]any{"__CURSOR": fmt.Sprintf("i=%d-%d;b=%s;", at.Unix(), i, boot),
 			"__REALTIME_TIMESTAMP": fmt.Sprint(at.Add(time.Duration(i) * time.Second).UnixMicro()),
-			"SYSLOG_IDENTIFIER":    program, "MESSAGE": m, "_PID": "812"})
+			"_BOOT_ID":             boot, "SYSLOG_IDENTIFIER": program, "MESSAGE": m, "_PID": "812"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		b.Write(append(line, '\n'))
 	}
-	if err := os.WriteFile(filepath.Join(j.dir, "entries"), []byte(b.String()), 0o600); err != nil {
+	f, err := os.OpenFile(filepath.Join(j.dir, list), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(b.String()); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// calls returns how journalctl was called since the last time.
 func (j fakeJournal) calls(t *testing.T) []string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(j.dir, "calls"))
+	file := filepath.Join(j.dir, "calls")
+	b, err := os.ReadFile(file)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(file, 0); err != nil {
 		t.Fatal(err)
 	}
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -118,7 +137,7 @@ func TestJournalSources(t *testing.T) {
 		t.Run(tc.program, func(t *testing.T) {
 			t.Parallel()
 			j := newFakeJournal(t)
-			j.set(t, at, tc.program, tc.msgs...)
+			j.set(t, "new", "boot1", at, tc.program, tc.msgs...)
 			out, h := make(chan event.Event, 16), event.NewHealth()
 			var run func(context.Context) error
 			switch tc.name {
@@ -147,43 +166,80 @@ func TestJournalSources(t *testing.T) {
 				t.Errorf("%s: health = %+v", tc.name, st)
 			}
 			stop()
-			if c := j.calls(t); len(c) != 1 || !strings.Contains(c[0], tc.match) || !strings.Contains(c[0], "--lines=0") {
+			if c := j.calls(t); len(c) != 2 || strings.Contains(c[0], tc.match) || !strings.Contains(c[1], tc.match) {
 				t.Errorf("%s: calls = %q", tc.name, c)
 			}
 		})
 	}
 }
 
-// After a restart, reading goes on after the last entry.
+// After a restart, reading goes on after the last entry, even if that is from
+// before a reboot. --follow always gets the boot and an entry of that boot.
 func TestJournalPosition(t *testing.T) {
 	j := newFakeJournal(t)
 	kv := &memOffsets{}
 	cfg := config.Default().Sources.SSH
 	cfg.Mode, cfg.Journalctl = "journald", j.bin()
-	run := func(n int) {
+	fail := "Failed password for root from 45.135.232.10 port 4001 ssh2"
+	run := func(name string, events int, want ...string) {
 		t.Helper()
 		out := make(chan event.Event, 16)
 		stop := runSource(t, (&SSH{Cfg: &cfg, Out: out, Health: event.NewHealth(), Offsets: kv, Logger: quiet(), Now: time.Now}).Run)
-		if got := collect(out, n, 4*time.Second); len(got) != n {
-			t.Fatalf("got %d events, want %d", len(got), n)
+		if got := collect(out, events, 4*time.Second); len(got) != events {
+			t.Errorf("%s: got %d events, want %d", name, len(got), events)
 		}
 		stop()
+		calls := j.calls(t)
+		for i, c := range calls {
+			c = strings.TrimPrefix(c, "--no-pager --output=json ")
+			calls[i], _, _ = strings.Cut(c, " SYSLOG_IDENTIFIER=sshd ")
+		}
+		if got, want := strings.Join(calls, "\n"), strings.Join(want, "\n"); got != want {
+			t.Errorf("%s: called with\n%s\nwant\n%s", name, got, want)
+		}
 	}
-	fail := "Failed password for root from 45.135.232.10 port 4001 ssh2"
-	j.set(t, time.Unix(1000, 0), "sshd", fail, fail)
-	run(2)
-	j.set(t, time.Unix(2000, 0), "sshd", fail)
-	run(1)
-	c := j.calls(t)
-	if len(c) != 2 || strings.Contains(c[0], "cursor") || !strings.Contains(c[1], "--after-cursor=c1000-1 ") {
-		t.Fatalf("calls = %q", c)
-	}
+	j.set(t, "new", "boot1", time.Unix(1000, 0), "sshd", fail, fail)
+	run("first start", 2,
+		"--lines=1",
+		"--follow --no-tail --boot=boot1 --cursor=i=500-0;b=boot1;")
+
+	j.set(t, "old", "boot1", time.Unix(2000, 0), "sshd", fail)
+	j.set(t, "new", "boot1", time.Unix(3000, 0), "sshd", fail)
+	run("restart", 2,
+		"--lines=1",
+		"--after-cursor=i=1000-1;b=boot1;",
+		"--follow --no-tail --boot=boot1 --after-cursor=i=2000-0;b=boot1;")
+
+	j.set(t, "old", "boot1", time.Unix(3500, 0), "sshd", fail)
+	j.add(t, "old", "boot2", time.Unix(4000, 0), "systemd", "Started.")
+	j.set(t, "new", "boot2", time.Unix(5000, 0), "sshd", fail)
+	run("reboot", 2,
+		"--lines=1",
+		"--after-cursor=i=3000-0;b=boot1;",
+		"--follow --no-tail --boot=boot2 --cursor=i=4000-0;b=boot2;")
+
 	// A position that journalctl rejects is dropped: only new entries then.
 	_ = kv.SetKV(context.Background(), "journal:ssh", "bad")
-	run(1)
-	if c = j.calls(t); len(c) != 4 || !strings.Contains(c[2], "=bad") || !strings.Contains(c[3], "--lines=0") {
-		t.Fatalf("calls = %q", c)
+	run("rejected position", 1,
+		"--lines=1",
+		"--after-cursor=bad",
+		"--lines=1",
+		"--follow --no-tail --boot=boot2 --cursor=i=4000-0;b=boot2;")
+}
+
+// Without the rights to read the journal, journalctl prints nothing or fails.
+func TestJournalNotReadable(t *testing.T) {
+	j := newFakeJournal(t)
+	j.set(t, "old", "boot1", time.Unix(500, 0), "systemd")
+	h := event.NewHealth()
+	cfg := config.Default().Sources.SSH
+	cfg.Mode, cfg.Journalctl = "journald", j.bin()
+	stop := runSource(t, (&SSH{Cfg: &cfg, Out: make(chan event.Event, 1), Health: h, Logger: quiet(), Now: time.Now}).Run)
+	time.Sleep(300 * time.Millisecond)
+	if st := h.Snapshot(); len(st) != 1 || st[0].OK || !strings.Contains(st[0].Message, "nothing in the journal that sneechbot may read") {
+		t.Errorf("health = %+v", st)
 	}
+	stop()
 }
 
 func TestReadLine(t *testing.T) {

@@ -36,6 +36,7 @@ type journal struct {
 // journalEntry is one entry as journalctl --output=json prints it.
 type journalEntry struct {
 	Cursor  string       `json:"__CURSOR"`
+	Boot    string       `json:"_BOOT_ID"`
 	Time    string       `json:"__REALTIME_TIMESTAMP"` // microseconds since 1970
 	Program journalField `json:"SYSLOG_IDENTIFIER"`
 	Message journalField `json:"MESSAGE"`
@@ -127,23 +128,9 @@ func (j *journal) save(key string) {
 	j.savedCursor, j.lastSave = j.cursor, time.Now()
 }
 
+// once reads what was logged since the last entry and then follows the
+// journal, until journalctl exits.
 func (j *journal) once(ctx context.Context, fn func(journalEntry)) error {
-	args := []string{"--follow", "--no-pager", "--output=json"}
-	if j.cursor != "" {
-		args = append(args, "--no-tail", "--after-cursor="+j.cursor)
-	} else {
-		args = append(args, "--lines=0")
-	}
-	cmd := exec.CommandContext(ctx, j.Bin, append(args, j.Args...)...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &limitedWriter{w: &stderr, n: 2048}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
 	// If something is wrong, journalctl exits at once.
 	up := make(chan struct{})
 	timer := time.AfterFunc(time.Second, func() {
@@ -156,6 +143,40 @@ func (j *journal) once(ctx context.Context, fn func(journalEntry)) error {
 			<-up
 		}
 	}()
+	// --follow shows only one boot. Unless it is told which, it takes the
+	// current one, and in a container it can get that wrong: the service's
+	// sandbox sees the boot ID of the host. Then it would never show anything.
+	var newest journalEntry
+	if err := j.read(ctx, func(e journalEntry) { newest = e }, "--lines=1"); err != nil {
+		return err
+	}
+	if newest.Boot == "" {
+		return errors.New("there is nothing in the journal that sneechbot may read")
+	}
+	if j.cursor != "" { // here because of what was logged before a reboot
+		if err := j.read(ctx, fn, append([]string{"--after-cursor=" + j.cursor}, j.Args...)...); err != nil {
+			return err
+		}
+	}
+	from := "--after-cursor=" + j.cursor
+	if !strings.Contains(j.cursor, newest.Boot) { // no such entry since the boot
+		from = "--cursor=" + newest.Cursor
+	}
+	return j.read(ctx, fn, append([]string{"--follow", "--no-tail", "--boot=" + newest.Boot, from}, j.Args...)...)
+}
+
+// read runs journalctl and calls fn for every entry that it prints.
+func (j *journal) read(ctx context.Context, fn func(journalEntry), args ...string) error {
+	cmd := exec.CommandContext(ctx, j.Bin, append([]string{"--no-pager", "--output=json"}, args...)...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &limitedWriter{w: &stderr, n: 2048}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
 	r := bufio.NewReader(stdout)
 	for {
 		line, err := readLine(r, maxJournalEntry)

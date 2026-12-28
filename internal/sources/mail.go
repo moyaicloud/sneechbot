@@ -99,7 +99,9 @@ func (m *Mail) Run(ctx context.Context) error {
 	if m.Cfg.Mode == "journald" {
 		j := &journal{Bin: m.Cfg.Journalctl, What: "Postfix and Dovecot", Name: event.SourceMail,
 			Health: m.Health, Offsets: m.Offsets, Logger: m.Logger, Now: m.Now,
-			Args: []string{"--unit=postfix*", "--unit=dovecot*"}}
+			// A pattern finds only units that have logged something before.
+			Args: []string{"--unit=postfix.service", "--unit=postfix@-.service", "--unit=dovecot.service",
+				"--unit=postfix*", "--unit=dovecot*"}}
 		return j.Run(ctx, handle)
 	}
 	f := &tail.Follower{Path: m.Cfg.Path, FromStart: m.Cfg.FromStart, Offsets: m.Offsets, Logger: m.Logger,

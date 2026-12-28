@@ -146,9 +146,13 @@ sources:
     # A port with `prompts` is a login decoy: it answers each line with the
     # next prompt, so bots type a username and password into it.
     # Use only ports no real program on this server needs: a decoy that starts
-    # first keeps the program from starting. Delete the entries you don't want,
+    # first keeps the program from starting. Leave those out with skip_ports,
     # and open the others in your firewall. Ports below 1024 need
     # CAP_NET_BIND_SERVICE, which the systemd unit and Docker image grant.
+    #
+    # Without a list of your own under `ports`, you also get the decoys that
+    # later versions add. So change this list only to add or change a decoy.
+    skip_ports: []             # e.g. [2222, 3389]
     ports:
       - port: 23
         name: telnet

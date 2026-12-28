@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -210,6 +211,7 @@ type Honeypot struct {
 	Enabled             bool           `yaml:"enabled"`
 	Listen              string         `yaml:"listen"` // bind address, "" = all interfaces
 	Ports               []HoneypotPort `yaml:"ports"`
+	SkipPorts           []int          `yaml:"skip_ports"` // decoys to leave out of Ports
 	MinPorts            int            `yaml:"min_ports"`
 	MinConnections      int            `yaml:"min_connections"`
 	ReportLoginAttempts bool           `yaml:"report_login_attempts"`
@@ -450,6 +452,18 @@ func WithPort(listen, port string) string {
 	return net.JoinHostPort(host, port)
 }
 
+// LocalURL is the address of the dashboard as seen from this server.
+func (w *Web) LocalURL() string {
+	host, port, err := net.SplitHostPort(w.Listen)
+	if ip, _ := netip.ParseAddr(host); err == nil && (host == "" || ip.IsUnspecified()) {
+		host = "127.0.0.1"
+		if ip.Is6() {
+			host = "::1"
+		}
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
 // ListenPort returns the port of a listen address, or 0 if it has none.
 func ListenPort(listen string) int {
 	_, p, err := net.SplitHostPort(listen)
@@ -638,8 +652,9 @@ func (c *Config) Validate() error {
 
 	h := &c.Sources.Honeypot
 	if h.Enabled {
+		h.Ports = slices.DeleteFunc(slices.Clone(h.Ports), func(p HoneypotPort) bool { return slices.Contains(h.SkipPorts, p.Port) })
 		if len(h.Ports) == 0 {
-			add("sources.honeypot.ports is empty")
+			add("sources.honeypot has no decoy port left: list one under ports, or set enabled: false")
 		}
 		seen := map[int]bool{}
 		for i := range h.Ports {

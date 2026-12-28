@@ -161,6 +161,11 @@ The dashboard's **Sources** panel lists every service with its last message. A s
 
 | Symptom | Fix |
 |---|---|
+| `there is no terminal to ask questions in` | The setup asks a few things. Run the command in a normal SSH session, or let it take the recommended answers: end it with `\| sudo sh -s -- -yes` instead of `\| sudo sh`. |
+| `sneechbot is running here, but not with /etc/sneechbot/config.yml` | An older or different installation is running. Stop it (`sudo systemctl stop sneechbot`), then run the setup again. If you use a config file somewhere else, move it to `/etc/sneechbot/config.yml` first. |
+| `the settings in /etc/sneechbot/config.yml have a problem, so nothing was changed` | The message names the setting. Fix it, check with `sudo sneechbot verify`, and run the setup again. |
+| `this server doesn't run systemd` | Use [Docker](SETUP.md#appendix-a-docker-instead-of-systemd). |
+| `sneechbot: command not found` with `sudo` (Rocky, Alma, Red Hat) | There, `sudo` doesn't look in `/usr/local/bin`. Write the whole path: `sudo /usr/local/bin/sneechbot verify`. |
 | `make: command not found` | `sudo apt install -y make git` |
 | `go: command not found`, or `go.mod requires go >= 1.26` | Install Go from go.dev; see [SETUP.md, step 7.1](SETUP.md#71-install-go). |
 | `sudo make build` fails to find Go | Build without `sudo` (`make build`). Only `sudo make install` needs root. |

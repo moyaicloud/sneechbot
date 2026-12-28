@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/moyaicloud/sneechbot/internal/config"
@@ -30,9 +29,7 @@ func verifyNotify(w io.Writer, cfgPath string) error {
 	defer cancel()
 	ok := true
 	for _, s := range services {
-		m := notify.Message{Kind: notify.Test, Title: "Test message", At: time.Now(),
-			Text: "It works. You will get: " + wanted(n) + "."}
-		if err := s.Send(ctx, m.From(n, "/")); err != nil {
+		if err := s.Send(ctx, notify.TestMessage(n, time.Now())); err != nil {
 			fmt.Fprintf(w, "%-9s FAILED: %v\n", s.Name+":", err)
 			ok = false
 			continue
@@ -44,31 +41,13 @@ func verifyNotify(w io.Writer, cfgPath string) error {
 		ok = false
 	}
 	zone, _ := time.Now().Zone()
-	fmt.Fprintf(w, "messages: %s\n", wanted(n))
+	fmt.Fprintf(w, "messages: %s\n", notify.Wanted(n))
 	fmt.Fprintf(w, "          The time is this server's: it's %s %s here now.\n", time.Now().Format("15:04"), zone)
 	if !ok {
 		return errors.New("not everything works yet, see above")
 	}
 	fmt.Fprintln(w, "Restart sneechbot if you changed its settings: only then does it use them.")
 	return nil
-}
-
-// wanted lists the messages that are turned on.
-func wanted(n *config.Notify) string {
-	var out []string
-	add := func(on bool, what string) {
-		if on {
-			out = append(out, what)
-		}
-	}
-	add(n.BreakIn, "possible break-ins")
-	add(n.Problems, "problems")
-	add(n.NewLogin, "logins from new addresses")
-	add(n.DailySummary, "a daily summary at "+n.SummaryTime)
-	if len(out) == 0 {
-		return "nothing, every kind of message is turned off under notify: in config.yml"
-	}
-	return strings.Join(out, ", ")
 }
 
 // telegramChats shows who wrote to the bot, so that the owner can find the

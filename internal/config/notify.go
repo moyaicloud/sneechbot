@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -13,6 +15,13 @@ var (
 	discordHook   = regexp.MustCompile(`/webhooks/\d+/[\w-]+$`)
 	ntfyTopic     = regexp.MustCompile(`^[-_A-Za-z0-9]{1,64}$`)
 )
+
+// Check validates the settings on their own.
+func (n *Notify) Check() error {
+	var errs []error
+	n.validate(func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) })
+	return errors.Join(errs...)
+}
 
 // validate checks the notification settings. Its errors never contain the
 // secrets themselves.

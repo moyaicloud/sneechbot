@@ -35,6 +35,8 @@ Usage:
   sneechbot [-config FILE] [command]
 
 Commands:
+  setup         install sneechbot as a service, or update it. Asks what it
+                needs to know; "setup -yes" takes the recommended answers
   run           start the bot (default)
   verify        check the config and that the API key works (uses 1 lookup)
   verify report also send a test report for 127.0.0.2, AbuseIPDB's test
@@ -68,6 +70,8 @@ func main() {
 	}
 	var err error
 	switch cmd {
+	case "setup":
+		err = setUp(fs.Args()[1:])
 	case "run":
 		err = run(*cfgPath)
 	case "verify":
@@ -229,9 +233,9 @@ func printQuota(quotas map[string]abuseipdb.Quota, endpoint, noun string, budget
 // verify ever reports, so the test cannot publish anything.
 const reportTestIP = "127.0.0.2"
 
-// verifyReport sends one report for AbuseIPDB's test address and checks that
-// the key may report and that the bot reads the answer as a duplicate.
-func verifyReport(ctx context.Context, c *abuseipdb.Client) error {
+// reportTest sends one report for AbuseIPDB's test address. A key that may
+// report gets the answer that this address was reported already.
+func reportTest(ctx context.Context, c *abuseipdb.Client) error {
 	now := time.Now().UTC()
 	sample := []store.EventRow{
 		{Time: now.Add(-3 * time.Minute), Source: event.SourceSSH, Kind: event.KindInvalidUser, Username: "admin"},
@@ -240,6 +244,13 @@ func verifyReport(ctx context.Context, c *abuseipdb.Client) error {
 	}
 	comment := reporter.BuildComment(sample, reporter.CommentOptions{Suffix: "sneechbot verify: test report for AbuseIPDB's test address."})
 	_, err := c.Report(ctx, reportTestIP, []int{18, 22}, comment, sample[0].Time)
+	return err
+}
+
+// verifyReport checks that the key may report and that the bot reads the
+// answer as a duplicate.
+func verifyReport(ctx context.Context, c *abuseipdb.Client) error {
+	err := reportTest(ctx, c)
 	switch {
 	case err == nil:
 		fmt.Println("report: AbuseIPDB accepted the test report for " + reportTestIP + " instead of simulating a rate limit.")
@@ -308,14 +319,8 @@ func healthcheck(cfgPath string) error {
 	if !cfg.Web.Enabled {
 		return nil
 	}
-	addr := cfg.Web.Listen
-	if strings.HasPrefix(addr, ":") || strings.HasPrefix(addr, "0.0.0.0:") {
-		addr = "127.0.0.1:" + addr[strings.LastIndex(addr, ":")+1:]
-	} else if strings.HasPrefix(addr, "[::]:") {
-		addr = "[::1]:" + addr[strings.LastIndex(addr, ":")+1:]
-	}
 	cl := &http.Client{Timeout: 3 * time.Second}
-	resp, err := cl.Get("http://" + addr + "/healthz")
+	resp, err := cl.Get(cfg.Web.LocalURL() + "/healthz")
 	if err != nil {
 		return err
 	}

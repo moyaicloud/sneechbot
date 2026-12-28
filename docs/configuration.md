@@ -4,7 +4,7 @@ sneechbot reads one YAML file:
 - the systemd install uses `/etc/sneechbot/config.yml`;
 - the Docker install uses `config.yml` next to `docker-compose.yml`.
 
-[`config.example.yml`](../config.example.yml) lists every setting with its default and a comment. You only need to keep the settings you change. This page explains them by topic.
+`sudo sneechbot setup` writes a short one that fits your server. Everything that isn't in the file has its default. [`config.example.yml`](../config.example.yml) lists every setting with its default and a comment, and this page explains them by topic.
 
 **Contents**
 
@@ -269,18 +269,12 @@ Under `sources: honeypot:`. sneechbot listens on decoy ports that no real servic
 
 Three things to know about them:
 - **Open them in your firewall,** or attackers never reach them: `sudo ufw allow 23,1433,2222,2323,3389,5555,8088/tcp`.
-- **Delete a decoy whose port you need.** If a decoy starts before the real program, the program can't use its port.
-- **Your hosting company may send you a warning about port 23.** [Shadowserver](https://shadowserver.org/hp-rewrite/0feb5406cedd9a8459768229924af060) looks for open telnet ports on the whole internet every day and tells network owners. It's only the decoy: nobody can log in there. Delete the entry for port 23 if you don't want that.
+- **Leave out a decoy whose port you need,** for example with `skip_ports: [2222, 3389]`. If a decoy starts before the real program, the program can't use its port. `sneechbot setup` leaves out the ports that are in use when it first runs.
+- **Your hosting company may send you a warning about port 23.** [Shadowserver](https://shadowserver.org/hp-rewrite/0feb5406cedd9a8459768229924af060) looks for open telnet ports on the whole internet every day and tells network owners. It's only the decoy: nobody can log in there. `skip_ports: [23]` turns it off.
 
-**Your `config.yml` is from an older version?** Its `ports:` list replaces the default one, so add the new decoys there yourself:
+**A `ports:` list in your `config.yml` replaces the one above.** You need it only to add or change a decoy. With it, you don't get the decoys that later versions add. Configs from older versions have such a list: to get all default decoys, delete `ports:` and the entries below it, and open the new ports in your firewall.
 
-```yaml
-      - {port: 23, name: telnet, banner: "\r\nlogin: ", prompts: ["Password: "], categories: [14, 23]}
-      - {port: 1433, name: mssql, categories: [14]}
-      - {port: 3389, name: rdp, categories: [14]}
-```
-
-**Ports.** Each entry under `ports:` has:
+Each entry under `ports:` has:
 - `port`;
 - `name`, which appears in reports as in `2323/telnet`;
 - `categories`;
@@ -303,6 +297,7 @@ Ports below 1024 (such as 23) work too, because the systemd unit and the Docker 
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `skip_ports` | `[]` | Decoys that stay closed, by port. |
 | `listen` | `""` | The address to listen on (`""` = all). |
 | `max_conns` | `64` | Concurrent connections handled. Extra ones are recorded and closed, which keeps floods harmless. |
 | `read_timeout` | `5s` | How long to wait for the client to send something. |

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,8 @@ func TestValidationErrors(t *testing.T) {
 		"bad protocol":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 8088, protocol: ftp}]}}",
 		"http banner":    "abuseipdb: {dry_run: true}\nsources: {honeypot: {min_ports: 0, ports: [{port: 8088, protocol: http, banner: x}]}}",
 		"one port, two":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}]}}",
+		"one port left":  "abuseipdb: {dry_run: true}\nsources: {honeypot: {skip_ports: [23, 1433, 2323, 3389, 5555, 8088]}}",
+		"no port left":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {ports: [{port: 2222}], skip_ports: [2222]}}",
 		"short window":   "abuseipdb: {dry_run: true}\nsources: {honeypot: {window: 10s}}",
 	}
 	for name, body := range cases {
@@ -152,6 +155,18 @@ func TestIsLoopbackListen(t *testing.T) {
 	}
 }
 
+func TestLocalURL(t *testing.T) {
+	for listen, want := range map[string]string{
+		"127.0.0.1:8080": "http://127.0.0.1:8080", ":9090": "http://127.0.0.1:9090", "0.0.0.0:80": "http://127.0.0.1:80",
+		"[::]:8080": "http://[::1]:8080", "[::1]:8080": "http://[::1]:8080", "localhost:8080": "http://localhost:8080",
+		"10.0.0.5:8080": "http://10.0.0.5:8080",
+	} {
+		if got := (&Web{Listen: listen}).LocalURL(); got != want {
+			t.Errorf("%s: %s, want %s", listen, got, want)
+		}
+	}
+}
+
 func TestHoneypotDefaultsAndOldThreshold(t *testing.T) {
 	t.Setenv("ABUSEIPDB_API_KEY", "")
 	c, err := Load(write(t, "abuseipdb: {dry_run: true}\n"))
@@ -161,6 +176,19 @@ func TestHoneypotDefaultsAndOldThreshold(t *testing.T) {
 	h := c.Sources.Honeypot
 	if h.MinPorts != 2 || h.MinConnections != 3 || !h.ReportLoginAttempts || h.Window.D().Hours() != 24 {
 		t.Fatalf("honeypot defaults = %+v", h)
+	}
+
+	// Leaving out decoys keeps the others as they are.
+	c, err = Load(write(t, "sources: {honeypot: {skip_ports: [2222, 3389, 9]}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []int
+	for _, p := range c.Sources.Honeypot.Ports {
+		left = append(left, p.Port)
+	}
+	if !slices.Equal(left, []int{23, 1433, 2323, 5555, 8088}) || len(Default().Sources.Honeypot.Ports) != 7 {
+		t.Fatalf("decoys left: %v", left)
 	}
 
 	// With a single decoy port, the port rule can be turned off.

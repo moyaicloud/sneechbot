@@ -66,6 +66,29 @@ func (m Message) From(c *config.Notify, page string) Message {
 	return m
 }
 
+// TestMessage shows the owner that a service works, and what will come.
+func TestMessage(c *config.Notify, now time.Time) Message {
+	return Message{Kind: Test, Title: "Test message", Text: "It works. You will get: " + Wanted(c) + ".", At: now}.From(c, "/")
+}
+
+// Wanted lists the messages that are turned on.
+func Wanted(c *config.Notify) string {
+	var out []string
+	add := func(on bool, what string) {
+		if on {
+			out = append(out, what)
+		}
+	}
+	add(c.BreakIn, "possible break-ins")
+	add(c.Problems, "problems")
+	add(c.NewLogin, "logins from new addresses")
+	add(c.DailySummary, "a daily summary at "+c.SummaryTime)
+	if len(out) == 0 {
+		return "nothing, every kind of message is turned off under notify: in config.yml"
+	}
+	return strings.Join(out, ", ")
+}
+
 // Service is a place messages go to.
 type Service struct {
 	Name    string // "Discord", "Telegram" or "ntfy"

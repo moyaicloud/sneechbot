@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+// The setup checks an answer before it asks the next question.
+func TestCheckNotify(t *testing.T) {
+	n := Default().Notify
+	if err := n.Check(); err != nil {
+		t.Errorf("defaults: %v", err)
+	}
+	n.TelegramToken = "s3cr3t"
+	if err := n.Check(); err == nil || !strings.HasPrefix(err.Error(), "SNEECHBOT_TELEGRAM_TOKEN is not a bot token") {
+		t.Errorf("wrong token: %v", err)
+	}
+}
+
 func TestNotifySettings(t *testing.T) {
 	const discord = "https://discord.com/api/webhooks/123456789012345678/s3cr3t-Webhook_Token"
 	const telegram = "123456789:AAFs3cr3tTelegramTokenTelegramToken"

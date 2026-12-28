@@ -49,6 +49,17 @@ var accessLineTime = regexp.MustCompile(`^\S+ \S+ \S+ \[([^\]]*)\]`)
 // for the password.
 var refused = map[int]bool{400: true, 403: true, 404: true, 405: true, 410: true, 444: true}
 
+// AccessAddr returns the client address in a line of an access log. It returns
+// false if the log has a format that sneechbot can't read.
+func AccessAddr(line string) (netip.Addr, bool) {
+	m := accessLine.FindStringSubmatch(line)
+	if m == nil {
+		return netip.Addr{}, false
+	}
+	ip, err := netip.ParseAddr(m[1])
+	return ip.Unmap(), err == nil
+}
+
 // WebParse is the result of parsing one access log line.
 type WebParse struct {
 	Event      event.Event

@@ -59,6 +59,17 @@ func TestParseAccessLine(t *testing.T) {
 	if p, ok := ParseAccessLine(`104.16.1.1 - - `+ts+` "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"`, &cfg); !ok || !p.Cloudflare {
 		t.Errorf("Cloudflare address not flagged: %+v", p)
 	}
+	for line, want := range map[string]string{
+		`198.51.100.7 - - ` + ts + ` "GET / HTTP/1.1" 200 612 "-" "x"`:             "198.51.100.7",
+		`2001:db8::7 - alice ` + ts + ` "-" 400 0`:                                 "2001:db8::7",
+		`::ffff:198.51.100.7 - - ` + ts + ` "GET / HTTP/1.1" 200 612`:              "198.51.100.7",
+		`crawler.example.com - - ` + ts + ` "GET / HTTP/1.1" 200 612`:              "", // Apache looked the name up
+		`{"remote_addr":"198.51.100.7","request":"GET / HTTP/1.1","status":"200"}`: "",
+	} {
+		if ip, ok := AccessAddr(line); ok != (want != "") || ok && ip.String() != want {
+			t.Errorf("%s: address %v, %v; want %q", line, ip, ok, want)
+		}
+	}
 	cfg.IgnorePaths = []string{"/wp-login.php"}
 	if _, ok := ParseAccessLine(`198.51.100.7 - - `+ts+` "GET /wp-login.php HTTP/1.1" 404 153 "-" "x"`, &cfg); ok {
 		t.Error("ignore_paths not applied")

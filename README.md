@@ -130,6 +130,7 @@ When the reports in the dashboard look right, set `abuseipdb.dry_run: false` and
 
 | Command | What it does |
 |---|---|
+| `sudo sneechbot setup` | Install sneechbot as a service, or update it. It finds the logs by itself and asks for the rest. With `-yes`, it asks nothing. |
 | `sneechbot run` | Run the bot (the default; the service does this). |
 | `sudo sneechbot verify` | Check the config, and that the API key works (uses 1 lookup). |
 | `sudo sneechbot verify report` | Also check that the key may report, by sending a test report for AbuseIPDB's test address `127.0.0.2`. Nothing is published. It prints your account's daily limits. |
@@ -214,6 +215,7 @@ make build && ./bin/sneechbot -config config.example.yml verify
 | `internal/abuseipdb` | The AbuseIPDB API client. |
 | `internal/store` | SQLite storage. |
 | `internal/notify` | Messages to Discord, Telegram and ntfy. |
+| `internal/setup` | The guided setup: finds the logs, asks, installs the service. |
 | `internal/web` | The dashboard: server-rendered HTML and SVG charts, with no JavaScript framework and a strict Content-Security-Policy. |
 
 To try changes without an API key, keep `dry_run: true`. For local experiments, `testing.allow_private_ips: true` also reports connections from localhost; it's refused unless `dry_run` is on.

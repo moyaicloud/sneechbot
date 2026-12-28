@@ -16,8 +16,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
-          go-version-file-latest-patch: true
+          go-version: stable # like release.yml
       - name: Formatting
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: Vet

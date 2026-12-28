@@ -13,10 +13,10 @@ vet:
 	go vet ./...
 
 docker: ## Build the Docker image
-	docker build --build-arg VERSION=$(VERSION) -t sneechbot:latest .
+	docker build --pull --build-arg VERSION=$(VERSION) -t sneechbot:latest .
 
 binary-via-docker: ## Build ./bin/sneechbot without installing Go
-	docker build --build-arg VERSION=$(VERSION) --target export --output bin .
+	docker build --pull --build-arg VERSION=$(VERSION) --target export --output bin .
 
 install: ## Install it as a service, or update it (run as root, after make build)
 	./bin/sneechbot setup

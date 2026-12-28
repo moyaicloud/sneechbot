@@ -542,7 +542,7 @@ sudo userdel sneechbot
 **With systemd,** run the [install command](#6-install-sneechbot). It updates the program, restarts it, and shows notes about the points below. **With Docker,** run this in the project folder, then change `config.yml` as described below:
 
 ```bash
-git pull && docker compose up -d --build
+git pull && docker compose build --pull && docker compose up -d
 ```
 
 What to look at:
@@ -625,7 +625,7 @@ docker compose exec sneechbot sneechbot verify report
 
 **Two more notes:**
 - **Reading logs:** the container reads logs through group 4 (`adm`). That's right on Debian and Ubuntu; check with `stat -c '%g %n' /var/log/auth.log`.
-- **Updating:** run `git pull` and then `docker compose up -d --build`. Your `config.yml`, `.env` and data are kept.
+- **Updating:** run `git pull && docker compose build --pull && docker compose up -d`. Your `config.yml`, `.env` and data are kept.
 
 ---
 

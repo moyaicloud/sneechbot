@@ -160,7 +160,7 @@ Run the [install command](#getting-started) again. It keeps your settings and yo
 With Docker:
 
 ```bash
-git pull && docker compose up -d --build
+git pull && docker compose build --pull && docker compose up -d
 ```
 
 A setting added in a newer version uses its default until you add it to your `config.yml`; [`config.example.yml`](config.example.yml) lists them all.

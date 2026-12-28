@@ -21,8 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
-          go-version-file-latest-patch: true
+          go-version: stable # the newest one, because parts of Go become part of the program
           cache: false # nothing that another workflow left behind gets into a release
       - name: Build
         env:

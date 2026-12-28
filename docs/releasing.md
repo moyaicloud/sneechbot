@@ -25,6 +25,10 @@ Until the first release exists, the install command stops with `error: 404`.
 
 `v1.2.3` means: `3` goes up when you only fixed something, `2` when something new came, and `1` when people have to change something before they update. Always start with a `v`.
 
+## How often
+
+Whenever there's something new, and **every two or three months even if there isn't**. sneechbot is written in Go, and parts of Go become part of the program. So Go's security fixes reach your servers only with a new version. GitHub always builds with the newest Go: you just publish the next version, for example `v1.0.1`.
+
 ## If something goes wrong
 
 - **The Release run is red:** open it to see why. If GitHub had a hiccup, click **Re-run jobs** → **Re-run all jobs**. The files are added again.

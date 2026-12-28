@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # ---- build ----
-FROM golang:1.26-alpine AS build
+# Always the newest Go, because parts of it become part of the program.
+FROM golang:1-alpine AS build
 RUN apk add --no-cache libcap
 WORKDIR /src
 COPY go.mod go.sum ./

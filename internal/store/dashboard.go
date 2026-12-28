@@ -53,9 +53,11 @@ func (s *Store) Overview(ctx context.Context, now time.Time) (*Overview, error) 
 	if err != nil {
 		return nil, err
 	}
+	// Without the hint, SQLite goes through the addresses of all stored events
+	// instead of reading only the last day's.
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(n), 0), COUNT(*), COALESCE(SUM(NOT EXISTS (
 		  SELECT 1 FROM reports r WHERE r.ip = e.ip AND r.status IN ('pending','sent','dry_run'))), 0)
-		FROM (SELECT ip, COUNT(*) AS n FROM events WHERE ts >= ? GROUP BY ip) e`, d1).
+		FROM (SELECT ip, COUNT(*) AS n FROM events INDEXED BY events_ts WHERE ts >= ? GROUP BY ip) e`, d1).
 		Scan(&o.Events24h, &o.IPsSeen24h, &o.UnreportedIPs24h); err != nil {
 		return nil, err
 	}

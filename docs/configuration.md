@@ -61,7 +61,7 @@ All of these are under `abuseipdb:`.
 |---|---|---|
 | `dry_run` | `true` | Detect and record everything, and show the exact comment of each report, but send nothing. Turn it off once the reports look right. |
 | `report_cooldown` | `24h` | Report the same address at most once in this period (minimum `15m`; AbuseIPDB refuses repeats within 15 minutes). |
-| `quiet_period` | `6h` | A queued report is sent once its address has been quiet for this long, so the report covers the whole attack. `0s` sends as soon as a threshold is crossed. |
+| `quiet_period` | `6h` | A queued report is sent once its address has been quiet for this long, so the report covers the whole attack. `0s` sends as soon as a threshold is crossed. If you shorten it, reports that are already waiting keep their planned time. |
 | `max_wait` | `24h` | An address that never goes quiet is reported once it has been active this long, counted from its first event. |
 | `pending_max_age` | `24h` | A report still unsent this long after `max_wait` (because the daily limit is used up, or AbuseIPDB can't be reached) is dropped. |
 | `max_reports_per_day` | `950` | sneechbot's own daily cap. It also never exceeds your account's real limit, which AbuseIPDB reports with every response. |

@@ -61,7 +61,7 @@ The usual ones on a small server are old journal files (`sudo journalctl --vacuu
 ## Nothing is reported
 
 Work through these in order:
-1. **Is it still in dry run?** The dashboard shows a "Dry run" label, and reports are listed with status `dry_run`. Set `abuseipdb.dry_run: false`, then restart.
+1. **Is it still in dry run?** The dashboard shows a "Dry run" label, and reports are listed with status `dry_run`. Change `dry_run` to `false` in `config.yml`, then restart.
 2. **Is it waiting?** A queued report waits until its address has been quiet for 6 hours (at most 24 hours). Check the queue on the overview: it shows when each report will go out.
 3. **Are the sources OK, and counting events?** See the Sources panel.
 4. **Is the address below the thresholds?** Look it up at `/ip/<address>` on the dashboard. An address that hasn't been reported shows what it takes to be reported.

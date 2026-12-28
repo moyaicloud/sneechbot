@@ -168,6 +168,25 @@ func TestCommentKeepsSuffixWhenCut(t *testing.T) {
 	}
 }
 
+func TestRate(t *testing.T) {
+	at := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		n    int
+		d    time.Duration
+		want string
+	}{
+		{1, 0, ""},
+		{6, 90 * time.Second, " in 1m 30s"},
+		{5, 12*time.Hour + 5*time.Minute, " over 12h 5m"}, // slower than one every two hours
+		{8, 12*time.Hour + 5*time.Minute, " over 12h 5m (about 1 an hour)"},
+		{2400, 19*time.Hour + 5*time.Minute, " over 19h 5m (about 126 an hour)"},
+	} {
+		if got := rate(c.n, at, at.Add(c.d)); got != c.want {
+			t.Errorf("%d in %v: %q, want %q", c.n, c.d, got, c.want)
+		}
+	}
+}
+
 func TestCommasAndDuration(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -1000: "-1,000"} {
 		if got := Commas(n); got != want {

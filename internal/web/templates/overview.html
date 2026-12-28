@@ -4,7 +4,7 @@
 {{if .DryRun}}
 <div class="banner banner-info" role="status">
   <strong>Dry run.</strong> Detections are recorded and each report below shows the exact comment that would be sent, but nothing goes to AbuseIPDB.
-  Set <code>abuseipdb.dry_run: false</code> once they look right.{{if .NoAPIKey}} Add an API key to also see country, network and abuse score.{{end}}
+  Once they look right, change <code>dry_run</code> to <code>false</code> in <code>config.yml</code> and restart sneechbot.{{if .NoAPIKey}} Add an API key to also see country, network and abuse score.{{end}}
 </div>
 {{end}}
 {{if not (zero .Reporter.PausedUntil)}}

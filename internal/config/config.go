@@ -490,7 +490,7 @@ func (c *Config) Validate() error {
 
 	a := &c.AbuseIPDB
 	if !a.DryRun && a.APIKey == "" {
-		add("abuseipdb: no API key; set ABUSEIPDB_API_KEY (or abuseipdb.api_key), or enable abuseipdb.dry_run")
+		add("abuseipdb: no API key; set ABUSEIPDB_API_KEY (or abuseipdb.api_key), or write dry_run: true under abuseipdb")
 	}
 	if a.ReportCooldown.D() < 15*time.Minute {
 		add("abuseipdb.report_cooldown must be at least 15m (AbuseIPDB rejects repeat reports within 15 minutes)")

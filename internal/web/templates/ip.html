@@ -43,7 +43,7 @@
     <li>End its open sessions: <code>sudo pkill -KILL -u &lt;account&gt;</code>. If it's the account you're using yourself, this also ends your own session; just log in again.</li>
     <li>Look for ways back in: keys you don't know in the account's <code>~/.ssh/authorized_keys</code>, users you don't know in <code>/etc/passwd</code>, and jobs you don't know in <code>sudo crontab -l -u &lt;account&gt;</code>.</li>
     <li><strong>If the account was <code>root</code> or may use <code>sudo</code>,</strong> an attacker can hide anywhere. The only safe way is a new server: copy your data, reinstall, and change every password and key that was stored on the old one.</li>
-    <li>Then allow only SSH keys, so passwords can't be guessed any more. First make sure you can log in with a key yourself, then put <code>PasswordAuthentication no</code> in a new file <code>/etc/ssh/sshd_config.d/00-keys-only.conf</code> and run <code>sudo systemctl reload ssh</code>.</li>
+    <li>Then allow only SSH keys, so passwords can't be guessed any more. First make sure you can log in with a key yourself, then put <code>PasswordAuthentication no</code> and, on a line of its own, <code>KbdInteractiveAuthentication no</code> in a new file <code>/etc/ssh/sshd_config.d/00-keys-only.conf</code> and run <code>sudo systemctl reload ssh</code>.</li>
     {{end}}
   </ol>
 </section>
@@ -93,7 +93,7 @@
       </div>
       {{end}}
       {{if .Comment}}<blockquote class="comment">{{.Comment}}</blockquote>{{end}}
-      {{if ne .Status "pending"}}<div class="muted small">{{comma .EventCount}} event{{if ne .EventCount 1}}s{{end}} from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>{{else if .Retries}}<div class="muted small">{{.Retries}} retries</div>{{end}}
+      {{if .EventCount}}<div class="muted small">{{comma .EventCount}} event{{if ne .EventCount 1}}s{{end}} from {{ts .FirstSeen}} to {{ts .LastSeen}}{{if .Retries}} · {{.Retries}} retries{{end}}</div>{{else if .Retries}}<div class="muted small">{{.Retries}} retries</div>{{end}}
       {{if .Error}}<div class="small error-text">{{.Error}}</div>{{end}}
     </article>
     {{else}}

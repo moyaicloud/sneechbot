@@ -399,7 +399,11 @@ func rate(n int, first, last time.Time) string {
 	case d < time.Hour:
 		return " in " + duration(d)
 	}
-	return fmt.Sprintf(" over %s (about %s an hour)", duration(d), Commas(int(float64(n)/d.Hours()+0.5)))
+	perHour := int(float64(n)/d.Hours() + 0.5)
+	if perHour == 0 { // a slow attacker
+		return " over " + duration(d)
+	}
+	return fmt.Sprintf(" over %s (about %s an hour)", duration(d), Commas(perHour))
 }
 
 func span(first, last *time.Time, t time.Time) {

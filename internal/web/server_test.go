@@ -179,6 +179,13 @@ func TestPendingReportExplainsWait(t *testing.T) {
 	if strings.Contains(body, "0 events from") {
 		t.Error("pending report shows an event count of 0")
 	}
+	// The events are counted when a report is written, so not for this one.
+	if ok, err := st.CancelPending(context.Background(), "45.135.232.11", "cancelled on the dashboard", now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, body = get(t, s, "/ip/45.135.232.11"); !strings.Contains(body, "cancelled on the dashboard") || strings.Contains(body, "0 events from") {
+		t.Error("cancelled report shows an event count of 0")
+	}
 }
 
 func TestFirewallOnDashboard(t *testing.T) {

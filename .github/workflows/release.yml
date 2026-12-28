@@ -1,0 +1,47 @@
+# Adds the downloads when you publish a release: the program for amd64 and
+# arm64, its checksums, and install.sh. See docs/releasing.md.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write # to add files to the release
+
+jobs:
+  downloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          go-version-file-latest-patch: true
+          cache: false # nothing that another workflow left behind gets into a release
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+        run: |
+          mkdir dist
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$TAG" \
+              -o "dist/sneechbot-linux-$arch" ./cmd/sneechbot
+          done
+          # This install.sh always installs this version.
+          sed "s|^VERSION=latest|VERSION=$TAG|" install.sh > dist/install.sh
+          cd dist
+          sha256sum sneechbot-linux-* > SHA256SUMS
+      - name: Check
+        run: |
+          test "$(dist/sneechbot-linux-amd64 version)" = "sneechbot $TAG"
+          grep -qx "VERSION=$TAG .*" dist/install.sh
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber

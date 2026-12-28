@@ -86,11 +86,13 @@ func NewEvidence(o CommentOptions) *Evidence {
 	if o.PortLabel == nil {
 		o.PortLabel = strconv.Itoa
 	}
+	redact := NewRedactor(o.Redact)
 	return &Evidence{
 		o: o,
-		// Redact each piece before anything is cut to width: a truncated
-		// hostname would no longer match the redaction pattern.
-		red:       NewRedactor(o.Redact),
+		// Each piece goes through this before it is cut to width, or half of
+		// a hostname would stay. clean comes first: a control character
+		// inside a name would hide it.
+		red:       func(s string) string { return redact(clean(s)) },
 		perHour:   map[int64]int{},
 		users:     map[string]int{},
 		hpPorts:   map[int]int{},
@@ -147,7 +149,7 @@ func (e *Evidence) Add(r store.EventRow) {
 	case event.SourceWeb:
 		e.web++
 		if sig.Kind == websig.Probe {
-			e.webProbes.add(e.red(cut(sig.Path, 40)))
+			e.webProbes.add(cut(e.red(sig.Path), 40))
 		} else {
 			found := &e.webSuspects
 			if sig.Kind == websig.Exploit {
@@ -284,7 +286,7 @@ func (e *Evidence) Comment() string {
 	if max <= 0 {
 		max = abuseipdb.MaxCommentLen
 	}
-	body := clean(e.red(strings.Join(parts, " ")))
+	body := e.red(strings.Join(parts, " "))
 	suffix := clean(e.o.Suffix)
 	if suffix == "" {
 		return truncate(body, max)
@@ -442,19 +444,46 @@ func Commas(n int) string {
 	return sign + s
 }
 
-// NewRedactor returns a function replacing every redact term (case-insensitive).
+// minTerm is the length of the shortest redact term. A shorter one would hit
+// ordinary words.
+const minTerm = 3
+
+// NewRedactor returns a function that replaces every redact term, in upper or
+// lower case. If a text was cut off ("…") in the middle of a term, the part
+// that is left is replaced as well.
 func NewRedactor(terms []string) func(string) string {
-	var res []*regexp.Regexp
+	var names []string
 	for _, t := range terms {
-		if t = strings.TrimSpace(t); len(t) >= 3 {
-			res = append(res, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(t)))
+		if t = strings.TrimSpace(t); len(t) >= minTerm {
+			names = append(names, t)
 		}
+	}
+	// The longest first, or shop.example.com would become shop.[redacted].
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	var res []*regexp.Regexp
+	for _, t := range names {
+		res = append(res, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(t)))
 	}
 	return func(s string) string {
 		for _, re := range res {
 			s = re.ReplaceAllString(s, "[redacted]")
 		}
-		return s
+		head, wasCut := strings.CutSuffix(s, "…")
+		if !wasCut {
+			return s
+		}
+		left := 0 // length of the part that is left
+		for _, t := range names {
+			for n := min(len(t), len(head)); n >= minTerm && n > left; n-- {
+				if strings.EqualFold(head[len(head)-n:], t[:n]) {
+					left = n
+				}
+			}
+		}
+		if left == 0 {
+			return s
+		}
+		return head[:len(head)-left] + "[redacted]…"
 	}
 }
 

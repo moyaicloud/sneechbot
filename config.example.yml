@@ -37,9 +37,11 @@ abuseipdb:
   # Strings that must never appear in a public report (replaced with
   # [redacted]). The machine's hostname and interface addresses are added
   # automatically. On cloud VMs behind NAT (AWS, GCP, Azure) the public IP is
-  # not on an interface: add it here.
+  # not on an interface: add it here. Add your domains too, also without the
+  # ending, because bots try those names as usernames.
   redact: []
-  #  - my-server.example.com
+  #  - example.com
+  #  - example
   #  - 203.0.113.10
 
 # Addresses and networks that are never reported. Private, loopback,

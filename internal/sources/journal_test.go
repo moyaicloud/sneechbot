@@ -278,7 +278,10 @@ func TestLogTimes(t *testing.T) {
 		{fail2banTime, "2026-12-31 23:59:58,123 fail2ban.actions        [812]: NOTICE  [sshd] Ban 45.135.232.10", "2026-12-31 22:59:58"},
 		{fail2banTime, "Traceback (most recent call last):", ""},
 		{accessTime, `45.135.232.10 - - [31/Dec/2026:23:59:58 -0500] "GET / HTTP/1.1" 200 1 "-" "x"`, "2027-01-01 04:59:58"},
-		{accessTime, `45.135.232.10 - [01/Jan/2020:00:00:00 +0000] [31/Dec/2026:23:59:58 +0000] "GET / HTTP/1.1" 200 1`, ""},
+		// Usernames that look like a time.
+		{accessTime, `45.135.232.10 - [01/Jan/2020:00:00:00 +0000] [31/Dec/2026:23:59:58 +0000] "GET / HTTP/1.1" 200 1`, "2026-12-31 23:59:58"},
+		{accessTime, `45.135.232.10 - x] [01/Jan/2020:00:00:00 +0000] \"GET [31/Dec/2026:23:59:58 +0000] "GET / HTTP/1.1" 200 1`, "2026-12-31 23:59:58"},
+		{accessTime, `45.135.232.10 - 0 [ [31/Dec/2026:23:59:58 +0000] "GET /[01/Jan/2020:00:00:00 +0000] HTTP/1.1" 200 1`, "2026-12-31 23:59:58"},
 		{accessTime, "nothing", ""},
 	} {
 		got, ok := tc.read(tc.line, now)

@@ -64,6 +64,44 @@ func TestBuildCommentLoginAttemptFirst(t *testing.T) {
 	}
 }
 
+func TestRedactor(t *testing.T) {
+	red := NewRedactor([]string{"example.com", " my-shop.example.com ", "ab"})
+	for in, want := range map[string]string{
+		"at My-Shop.Example.com, about": "at [redacted], about",
+		"administrator@my-shop.exam…":   "administrator@[redacted]…",
+		"/old/EXAMPLE.CO…":              "/old/[redacted]…",
+		"/old/ex…":                      "/old/ex…", // could be anything
+		"my-shop.exam":                  "my-shop.exam",
+		"my-shop.exam… and more":        "my-shop.exam… and more",
+		"exa…":                          "[redacted]…",
+		"…":                             "…",
+		"":                              "",
+	} {
+		if got := red(in); got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A report shows no part of a redact term, wherever its text was cut and
+// whatever an attacker hides in the middle.
+func TestBuildCommentRedactsPartsOfTerms(t *testing.T) {
+	path := func(p string) func(*store.EventRow) {
+		return func(r *store.EventRow) { r.Detail = "GET " + p + ` HTTP/1.1\nUser-Agent: x` }
+	}
+	for want, r := range map[string]store.EventRow{
+		"/backup/2026/december/daily/[redacted]": row("web", "probe", 0, path("/backup/2026/december/daily/my-shop.example.com/.env")),
+		"/old/[redacted]/.env":                   row("web", "probe", 0, path("/old/my%00-shop.example%0a.com/.env")),
+		// Usernames are stored cut to 32 characters.
+		"administrator@[redacted]…": row("ssh", "invalid_user", 0, func(r *store.EventRow) { r.Username = "administrator@my-shop.example.co…" }),
+	} {
+		got := BuildComment([]store.EventRow{r}, CommentOptions{Redact: []string{"my-shop.example.com"}})
+		if !strings.Contains(got, want) || strings.Contains(got, "shop") {
+			t.Errorf("want %q in: %s", want, got)
+		}
+	}
+}
+
 func TestBuildCommentRedactsAndLimits(t *testing.T) {
 	var evs []store.EventRow
 	for i := 0; i < 200; i++ {

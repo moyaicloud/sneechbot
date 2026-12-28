@@ -29,7 +29,7 @@ import (
 // fields may contain escaped quotes (nginx writes \x22, Apache \").
 var accessLine = regexp.MustCompile(`^(\S+) \S+ \S+ \[[^\]]*\] "((?:[^"\\]|\\.)*)" (\d{3}) \S+(?: "(?:[^"\\]|\\.)*" "((?:[^"\\]|\\.)*)")?`)
 
-// accessTime reads the time of a request, the first value in brackets.
+// accessTime reads the time of a request.
 func accessTime(line string, _ time.Time) (time.Time, bool) {
 	m := accessLineTime.FindStringSubmatch(line)
 	if m == nil {
@@ -39,9 +39,10 @@ func accessTime(line string, _ time.Time) (time.Time, bool) {
 	return t, err == nil
 }
 
-// accessLineTime matches the same fields before the time as accessLine: a
-// client chooses its username there, and must not be able to add a time.
-var accessLineTime = regexp.MustCompile(`^\S+ \S+ \S+ \[([^\]]*)\]`)
+// accessLineTime finds the last value in brackets before the request. The
+// username in front of it comes from the client, who must not be able to
+// choose the time.
+var accessLineTime = regexp.MustCompile(`^(?:[^"\\]|\\.)*\[([^\]\[]*)\] "`)
 
 // refused are statuses that mean the server did not serve the path, so a
 // request for a sensitive path was a probe that missed. 401 is not one: the

@@ -70,7 +70,7 @@ All of these are under `abuseipdb:`.
 | `max_checks_per_day` | `950` | Daily cap on lookups. The account's lookup limit applies too. |
 | `check_max_age_days` | `90` | How many days of AbuseIPDB reports a lookup considers. |
 | `comment_suffix` | `Automatically reported by sneechbot.` | The last sentence of every report comment. |
-| `redact` | `[]` | Text that must never appear in a public report; it's replaced with `[redacted]`. The server's hostname and network addresses are added automatically. Add your domains, and your public IP if the server is behind cloud NAT (AWS, Google Cloud, Azure, Oracle). |
+| `redact` | `[]` | Text that must never appear in a public report; it's replaced with `[redacted]`. The server's hostname and network addresses are added automatically. Add your domains, and their names without the ending too (`example.com` and `example`), because bots try those as usernames. Add your public IP if the server is behind cloud NAT (AWS, Google Cloud, Azure, Oracle). |
 
 The free AbuseIPDB plan allows 1,000 reports and 1,000 lookups a day. `sudo sneechbot verify report` prints your account's real limits next to sneechbot's caps. If your account allows more, raise the caps.
 
